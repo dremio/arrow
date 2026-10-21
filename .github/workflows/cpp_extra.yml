@@ -103,16 +103,8 @@ jobs:
           - image: alpine-linux-cpp
             runs-on: ubuntu-latest
             title: AMD64 Alpine Linux
-          - image: ubuntu-cpp
-            run-options: >-
-              -e ARROW_CTEST_TIMEOUT=2000
-              -e ARROW_C_FLAGS_DEBUG="-O1"
-              -e ARROW_CXX_FLAGS_DEBUG="-O1"
-              -e ARROW_GANDIVA=OFF
-              -e ARROW_LARGE_MEMORY_TESTS=ON
-              -e BUILD_WARNING_LEVEL=PRODUCTION
-            runs-on: "runs-on=${{ github.run_id }}/family=x8i.2xlarge/volume=80gb/spot=capacity-optimized"
-            title: AMD64 Ubuntu Large Memory Tests
+          # "AMD64 Ubuntu Large Memory Tests" is disabled: it needs a RunsOn
+          # runner that is not available in this repository and stays pending.
           - image: ubuntu-cpp-bundled-offline
             runs-on: ubuntu-latest
             envs:
@@ -145,11 +137,6 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
           submodules: recursive
-      - name: Restore Docker Volumes
-        uses: apache/infrastructure-actions/stash/restore@05004b32a492c4c39567cd8aea55ed9c27388d19
-        with:
-          path: .docker
-          key: cpp-extra-${{ matrix.image }}
       - name: Setup Python
         uses: actions/setup-python@v7
         with:
@@ -172,14 +159,6 @@ jobs:
             done
           fi
           archery docker run ${{ matrix.run-options || '' }} ${{ matrix.image }}
-      - name: Save Docker Volumes
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        uses: apache/infrastructure-actions/stash/save@05004b32a492c4c39567cd8aea55ed9c27388d19
-        with:
-          path: .docker
-          key: cpp-extra-${{ matrix.image }}
-          include-hidden-files: true
       - name: Docker Push
         if: >-
           success() && github.event_name == 'schedule'
@@ -231,11 +210,6 @@ jobs:
       - name: Free up disk space
         run: |
           ci/scripts/util_free_space.sh
-      - name: Restore Docker Volumes
-        uses: apache/infrastructure-actions/stash/restore@05004b32a492c4c39567cd8aea55ed9c27388d19
-        with:
-          path: .docker
-          key: jni-${{ matrix.platform.runs-on }}
       - name: Setup Python
         uses: actions/setup-python@v7
         with:
@@ -251,14 +225,6 @@ jobs:
         run: |
           source ci/scripts/util_enable_core_dumps.sh
           archery docker run cpp-jni
-      - name: Save Docker Volumes
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        uses: apache/infrastructure-actions/stash/save@05004b32a492c4c39567cd8aea55ed9c27388d19
-        with:
-          path: .docker
-          key: jni-${{ matrix.platform.runs-on }}
-          include-hidden-files: true
       - name: Docker Push
         if: >-
           success() && github.event_name == 'schedule'
@@ -306,11 +272,6 @@ jobs:
       - name: Prepare ccache
         run: |
           echo "CCACHE_DIR=${PWD}/ccache" >> ${GITHUB_ENV}
-      - name: Restore ccache
-        uses: apache/infrastructure-actions/stash/restore@05004b32a492c4c39567cd8aea55ed9c27388d19
-        with:
-          path: ccache
-          key: jni-macos
       - name: CMake
         run: |
           cmake \
@@ -350,14 +311,6 @@ jobs:
           cmake --build cpp/examples/minimal_build.build
           cd cpp/examples/minimal_build
           ../minimal_build.build/arrow-example
-      - name: Save ccache
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        uses: apache/infrastructure-actions/stash/save@05004b32a492c4c39567cd8aea55ed9c27388d19
-        with:
-          path: ccache
-          key: jni-macos
-
   jni-windows:
     needs: check-enabled
     if: needs.check-enabled.outputs.is_enabled == 'true'
@@ -406,12 +359,6 @@ jobs:
         shell: bash
         run: |
           echo "cache-dir=$(ccache --get-config cache_dir)" >> $GITHUB_OUTPUT
-
-      - name: Restore ccache
-        uses: apache/infrastructure-actions/stash/restore@05004b32a492c4c39567cd8aea55ed9c27388d19
-        with:
-          path: ${{ steps.ccache-info.outputs.cache-dir }}
-          key: jni-windows
 
       - name: Find Visual Studio
         shell: pwsh
@@ -479,14 +426,6 @@ jobs:
           cd cpp\examples\minimal_build
           call ..\minimal_build.build\arrow-example.exe
 
-      - name: Save ccache
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        uses: apache/infrastructure-actions/stash/save@05004b32a492c4c39567cd8aea55ed9c27388d19
-        with:
-          path: ${{ steps.ccache-info.outputs.cache-dir }}
-          key: jni-windows
-
   odbc-linux:
     needs: check-enabled
     if: needs.check-enabled.outputs.is_enabled == 'true'
@@ -516,10 +455,12 @@ jobs:
           docker compose up -d dremio
           cpp/src/arrow/flight/sql/odbc/tests/dremio/set_up_dremio_instance.sh
       - name: Restore Docker Volumes
-        uses: apache/infrastructure-actions/stash/restore@05004b32a492c4c39567cd8aea55ed9c27388d19
+        uses: actions/cache/restore@v6
         with:
           path: .docker
-          key: ubuntu-cpp-odbc
+          key: docker-volumes-odbc-linux-${{ github.run_id }}
+          restore-keys: |
+            docker-volumes-odbc-linux-
       - name: Execute Docker Build
         env:
           ARCHERY_DOCKER_USER: ${{ secrets.DOCKERHUB_USER }}
@@ -532,11 +473,10 @@ jobs:
       - name: Save Docker Volumes
         if: ${{ !cancelled() }}
         continue-on-error: true
-        uses: apache/infrastructure-actions/stash/save@05004b32a492c4c39567cd8aea55ed9c27388d19
+        uses: actions/cache/save@v6
         with:
           path: .docker
-          key: ubuntu-cpp-odbc
-          include-hidden-files: true
+          key: docker-volumes-odbc-linux-${{ github.run_id }}
       - name: Docker Push
         if: >-
           success() && github.event_name == 'schedule'
@@ -609,10 +549,12 @@ jobs:
         run: |
           echo "cache-dir=$(ccache --get-config cache_dir)" >> $GITHUB_OUTPUT
       - name: Restore ccache
-        uses: apache/infrastructure-actions/stash/restore@05004b32a492c4c39567cd8aea55ed9c27388d19
+        uses: actions/cache/restore@v6
         with:
           path: ${{ steps.ccache-info.outputs.cache-dir }}
-          key: cpp-odbc-ccache-macos-${{ matrix.macos-version }}-${{ matrix.build-type }}
+          key: ccache-odbc-macos-${{ matrix.architecture }}-${{ matrix.build-type }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-odbc-macos-${{ matrix.architecture }}-${{ matrix.build-type }}-
       - name: Build
         run: |
           # Homebrew uses /usr/local as prefix. So packages
@@ -629,13 +571,15 @@ jobs:
           export ARROW_CMAKE_ARGS="-DODBC_INCLUDE_DIR=$ODBC_INCLUDE_DIR"
           export CXXFLAGS="$CXXFLAGS -I$ODBC_INCLUDE_DIR"
           ci/scripts/cpp_build.sh $(pwd) $(pwd)/build
+      # Save right after the build so the cache is kept even if a later step
+      # such as Test fails or hits the job timeout.
       - name: Save ccache
         if: ${{ !cancelled() }}
         continue-on-error: true
-        uses: apache/infrastructure-actions/stash/save@05004b32a492c4c39567cd8aea55ed9c27388d19
+        uses: actions/cache/save@v6
         with:
           path: ${{ steps.ccache-info.outputs.cache-dir }}
-          key: cpp-odbc-ccache-macos-${{ matrix.macos-version }}-${{ matrix.build-type }}
+          key: ccache-odbc-macos-${{ matrix.architecture }}-${{ matrix.build-type }}-${{ github.run_id }}
       - name: Setup Python
         uses: actions/setup-python@v7
         with:
