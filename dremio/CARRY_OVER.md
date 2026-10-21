@@ -19,10 +19,10 @@
 
 # Dremio carry-over commits for the Flight SQL ODBC release branches
 
-This branch (`dremio-odbc-carry-over`) holds the commits that every Dremio
-`<version>-patched` release branch needs on top of the upstream
-`apache-arrow-<version>` tag. Each release branch is the upstream tag plus this
-stack, plus a few per-release commits (see below).
+This branch (`dremio-odbc-carry-over`) is the upstream `apache-arrow-<version>`
+tag plus every commit Dremio needs on top of it. A release is a tag on this
+branch, and the release PR (base `fsql-<major>-parent-branch`, which points at the
+upstream tag) shows all of these commits.
 
 ## Commits
 
@@ -37,33 +37,41 @@ on every branch.
 | Temporarily run only the ODBC jobs in cpp_extra.yml | Dremio-only | `if: false` on the docker, msvc-arm64 and JNI jobs so only the ODBC jobs run on `dremio/arrow` | n/a |
 | Add ODBC CPack RPM workflow (important) | Dremio-only | Linux ODBC RPM via CPack: workflow, AlmaLinux 9 Dockerfile, `compose.yaml`, CMake, postinst/postrm | n/a |
 | Indicate ODBC is built from Dremio | Dremio-only | CPack vendor, contact and package description, and the macOS welcome text | n/a |
+| Use OpenSSL 3.6.5 for macOS build | Per-release | Installs `openssl@3.6`, fails if it is older than 3.6.5, and passes `OPENSSL_ROOT_DIR` for both ARM64 and Intel. Re-check the version every release (checklist item 1) and amend this commit | n/a |
 
 "Pending upstream" commits should be dropped from this stack once the upstream
 PR is in the release tag being rebased onto. Dremio-only commits stay for every release.
 
-## Not in this stack (re-checked every release)
+## Per-release commit
 
-- The OpenSSL version used by the macOS build (release checklist item 1): use the
-  latest patch of the minor version and check it for CVEs.
+The OpenSSL commit changes every release: use the latest patch of the minor
+version, check it for CVEs, and amend the commit (version in the install step, the
+version check and the comments).
 
-## Cutting a release branch
+## Cutting a release
 
 ```bash
 git fetch upstream tag apache-arrow-<new-version>
 
-# 1. Rebase the stack onto the new tag. Commits that landed upstream become empty
-#    and are dropped; confirm by upstream PR number, since squashed commits may
-#    not be detected by patch id.
+# 1. Finish with the previous release PR (merge or close it) and tag the previous
+#    release first, so nothing is lost when the branch is rebased.
+git tag fsql-<old-version> dremio-odbc-carry-over
+git push origin fsql-<old-version>
+
+# 2. Rebase onto the new tag. Commits that landed upstream become empty and are
+#    dropped; confirm by upstream PR number, since squashed commits may not be
+#    detected by patch id.
 git checkout dremio-odbc-carry-over
 git rebase --onto apache-arrow-<new-version> apache-arrow-<old-version>
 git cherry -v apache-arrow-<new-version> dremio-odbc-carry-over
 
-# 2. Cut the release branch from the tag and apply the stack.
-git checkout -b <new-version>-patched apache-arrow-<new-version>
-git cherry-pick apache-arrow-<new-version>..dremio-odbc-carry-over
-
-# 3. Add the per-release commits (OpenSSL) on top, then push the branch to origin.
+# 3. Re-check and amend the OpenSSL commit, then push the branch.
+# 4. Push fsql-<major>-parent-branch at the new tag, open the release PR from
+#    dremio-odbc-carry-over into it, and tag the commit that is released.
 ```
+
+Never rebase the branch while a release PR from it is still open: the open PR
+follows the branch.
 
 Update the table above and the Jira tracking ticket whenever a commit is added,
 dropped or merged upstream.
