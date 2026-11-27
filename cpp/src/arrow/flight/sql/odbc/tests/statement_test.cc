@@ -2279,8 +2279,7 @@ TYPED_TEST(StatementTest, TestSQLCloseCursorWithoutCursor) {
   VerifyOdbcErrorState(SQL_HANDLE_STMT, this->stmt, kErrorState24000);
 }
 
-TYPED_TEST(StatementTest, TestSQLCancelOnNewStatement) {
-  // SQLCancel must be safe to call on a statement that has never executed a query
+TYPED_TEST(StatementTest, TestSQLCancelBeforeQuery) {
   ASSERT_EQ(SQL_SUCCESS, SQLCancel(this->stmt));
 
   ASSIGN_SQLWCHAR_ARR_AND_LEN(wsql, L"SELECT 1;");
@@ -2308,7 +2307,7 @@ TYPED_TEST(StatementTest, TestSQLCancelOnIdleStatement) {
   EXPECT_EQ(1, val);
 }
 
-// GH-55800 TODO: Once the mock server can run an interruptible query, add a test
+// GH-55800 TODO: Implement mock server that can run an interruptible query, and add a test
 // that cancels it and verifies execution actually stops server-side.
 
 // Regression test for GH-55790: SQLCancel must be safe to call from a thread other

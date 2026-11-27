@@ -1095,6 +1095,8 @@ SQLRETURN SQLCancel(SQLHSTMT stmt) {
   // Bypass ExecuteWithDiagnostics: it would lock the same mutex SQLFetch holds while
   // blocked, so SQLCancel would wait for the very call it's meant to interrupt. It
   // also shares Diagnostics with that in-progress SQLFetch.
+  // GH-55816 TODO: post a diagnostic record here on failure instead of swallowing
+  // the exception, without reintroducing the lock contention bypassed above.
   try {
     ODBCStatement::Of(stmt)->Cancel();
   } catch (...) {
