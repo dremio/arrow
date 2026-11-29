@@ -65,6 +65,16 @@ jobs:
       - name: Git Fixup
         shell: bash
         run: git branch $ARCHERY_DEFAULT_BRANCH origin/$ARCHERY_DEFAULT_BRANCH || true
+      - name: Fetch historical release test refs
+        if: github.repository == 'dremio/arrow'
+        shell: bash
+        run: |
+          if ! git show-ref --verify --quiet refs/tags/apache-arrow-0.15.1; then
+            git fetch --no-tags origin b789226ccb2124285792107c758bb3b40b3d082a:refs/tags/apache-arrow-0.15.1
+          fi
+          if ! git show-ref --verify --quiet refs/tags/apache-arrow-0.17.1; then
+            git fetch --no-tags origin ff7ee06020949daf66ac05090753e1a17736d9fa:refs/tags/apache-arrow-0.17.1
+          fi
       - name: Setup Python
         uses: actions/setup-python@v7
         with:

@@ -342,7 +342,9 @@ def test_release_commits(fake_issue_tracker, version, ncommits):
         assert c.url.endswith(c.hexsha)
 
 
-def test_maintenance_patch_selection(fake_issue_tracker):
+def test_maintenance_patch_selection(fake_issue_tracker, monkeypatch):
+    # Use the historical mainline that contains the original patches.
+    monkeypatch.setenv("ARCHERY_DEFAULT_BRANCH", "apache-arrow-1.0.0")
     r = Release("0.17.1", repo=None, issue_tracker=fake_issue_tracker)
 
     shas_to_pick = [
