@@ -17,17 +17,18 @@
 
 #include "gandiva/encrypt_utils_common.h"
 #include <openssl/err.h>
-#include <cstring>
 #include <string>
+#include <cstring>
 
 namespace gandiva {
 
 std::string get_openssl_error_string() {
   std::string error_string;
+  unsigned long error_code;
   char error_buffer[256];
 
   // Loop through all errors in the queue
-  while (const auto error_code = ERR_get_error()) {
+  while ((error_code = ERR_get_error()) != 0) {
     if (!error_string.empty()) {
       error_string += "; ";
     }
@@ -42,3 +43,4 @@ std::string get_openssl_error_string() {
 }
 
 }  // namespace gandiva
+
