@@ -40,6 +40,12 @@ class ParquetFileWriter;
 
 namespace arrow {
 
+/// Result of writing up to one buffered row-group boundary.
+struct RowGroupWriteResult {
+  int64_t rows_written;
+  bool row_group_complete;
+};
+
 /// \brief Iterative FileWriter class
 ///
 /// For basic usage, can write a Table at a time, creating one or more row
@@ -116,7 +122,8 @@ class PARQUET_EXPORT FileWriter {
   /// limit.
   ///
   /// Batches get flushed to the output stream once NewBufferedRowGroup()
-  /// or Close() is called.
+  /// or Close() is called. When a byte target is enabled, completed groups
+  /// are flushed as part of the write.
   ///
   /// WARNING: If you are writing multiple files in parallel in the same
   /// executor, deadlock may occur if ArrowWriterProperties::use_threads
@@ -141,6 +148,26 @@ class PARQUET_EXPORT FileWriter {
       const std::shared_ptr<const ::arrow::KeyValueMetadata>& key_value_metadata) = 0;
   /// \brief Return the file metadata, only available after calling Close().
   virtual const std::shared_ptr<FileMetaData> metadata() const = 0;
+
+  /// \brief Set the approximate byte target for buffered record-batch writes.
+  ///
+  /// Set before the first row or between groups. Reapplying the same settings is
+  /// allowed. Zero disables byte-based splitting (the default). A positive target
+  /// is checked after at least min_rows (positive) and periodically thereafter, at
+  /// whole row boundaries. Large or variable-width rows can overshoot the target.
+  /// WriterProperties::max_row_group_length() always limits the number of rows.
+  /// See RowGroupWriter::estimated_buffered_size_for_target() for the byte count.
+  virtual ::arrow::Status SetRowGroupSizeTarget(int64_t target_bytes,
+                                                int64_t min_rows = 1);
+
+  /// \brief Write a prefix of the batch into at most one buffered row group.
+  ///
+  /// A completed group is flushed before returning, including when its last row
+  /// is the last row of the batch. The next group opens on the next nonempty
+  /// write. A caller may then choose a new byte target or continue in a new file
+  /// with the unconsumed rows. Empty input writes zero rows and completes no group.
+  virtual ::arrow::Result<RowGroupWriteResult> WriteRecordBatchToRowGroup(
+      const ::arrow::RecordBatch& batch);
 };
 
 /// \brief Write Parquet file metadata only to indicated Arrow OutputStream

@@ -1601,6 +1601,9 @@ class TypedColumnWriterImpl : public ColumnWriterImpl,
       chunk_size_statistics_->Merge(*page_size_statistics_);
       page_size_statistics_->Reset();
     }
+    if constexpr (std::is_same_v<T, ByteArray>) {
+      dictionary_page_payload_bytes_ = 0;
+    }
   }
 
   Type::type type() const override { return descr_->physical_type(); }
@@ -1643,6 +1646,26 @@ class TypedColumnWriterImpl : public ColumnWriterImpl,
   }
 
  private:
+  int64_t BufferedValueBytesForTarget() const override {
+    if (num_buffered_values_ == 0) {
+      return 0;
+    }
+    if (current_dict_encoder_ == nullptr) {
+      return estimated_buffered_value_bytes();
+    }
+    const int64_t non_nulls = num_buffered_values_ - num_buffered_nulls_;
+    if constexpr (std::is_same_v<T, ByteArray>) {
+      const int64_t payload =
+          page_size_statistics_ ? *page_size_statistics_->unencoded_byte_array_data_bytes
+                                : dictionary_page_payload_bytes_;
+      return non_nulls * static_cast<int64_t>(sizeof(uint32_t)) + payload;
+    } else if constexpr (std::is_same_v<T, FLBA>) {
+      return non_nulls * descr_->type_length();
+    } else {
+      return non_nulls * static_cast<int64_t>(sizeof(T));
+    }
+  }
+
   using ValueEncoderType = typename EncodingTraits<ParquetType>::Encoder;
   using TypedStats = TypedStatistics<ParquetType>;
   using BloomFilterWriter = TypedBloomFilterWriter<ParquetType>;
@@ -1656,6 +1679,8 @@ class TypedColumnWriterImpl : public ColumnWriterImpl,
   std::shared_ptr<TypedStats> page_statistics_;
   std::shared_ptr<TypedStats> chunk_statistics_;
   std::unique_ptr<SizeStatistics> page_size_statistics_;
+  // Only needed for a BYTE_ARRAY dictionary when page size statistics are disabled.
+  int64_t dictionary_page_payload_bytes_ = 0;
   std::shared_ptr<SizeStatistics> chunk_size_statistics_;
   std::shared_ptr<geospatial::GeoStatistics> chunk_geospatial_statistics_;
   std::unique_ptr<BloomFilterWriter> bloom_filter_writer_;
@@ -1823,11 +1848,13 @@ class TypedColumnWriterImpl : public ColumnWriterImpl,
   }
 
   // Update the unencoded data bytes for ByteArray only per the specification.
-  void UpdateUnencodedDataBytes() const {
+  void UpdateUnencodedDataBytes() {
     if constexpr (std::is_same_v<T, ByteArray>) {
       if (page_size_statistics_ != nullptr) {
         page_size_statistics_->IncrementUnencodedByteArrayDataBytes(
             current_encoder_->ReportUnencodedDataBytes());
+      } else if (current_dict_encoder_ != nullptr) {
+        dictionary_page_payload_bytes_ += current_encoder_->ReportUnencodedDataBytes();
       }
     }
   }

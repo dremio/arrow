@@ -205,7 +205,13 @@ class PARQUET_EXPORT ColumnWriter {
                                      bool leaf_field_nullable) = 0;
 
  private:
+  friend class RowGroupWriter;
   friend class RowGroupSerializer;
+
+  // Open-page values used by the buffered row-group byte target.
+  virtual int64_t BufferedValueBytesForTarget() const {
+    return estimated_buffered_value_bytes();
+  }
 
   // Private to keep the internal chunker out of the public API, the file writer uses
   // it to carry the content defined chunking over between the row groups

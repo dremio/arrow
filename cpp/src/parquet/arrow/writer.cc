@@ -445,69 +445,54 @@ class FileWriterImpl : public FileWriter {
       PARQUET_CATCH_NOT_OK(row_group_writer_->Close());
     }
     PARQUET_CATCH_NOT_OK(row_group_writer_ = writer_->AppendBufferedRowGroup());
+    rows_until_size_check_ = min_rows_;
     return Status::OK();
   }
 
   Status WriteRecordBatch(const RecordBatch& batch) override {
     RETURN_NOT_OK(CheckClosed());
-    if (batch.num_rows() == 0) {
-      return Status::OK();
-    }
-
-    // Max number of rows allowed in a row group.
-    const int64_t max_row_group_length = this->properties().max_row_group_length();
-
-    // Initialize a new buffered row group writer if necessary.
-    if (row_group_writer_ == nullptr || !row_group_writer_->buffered() ||
-        row_group_writer_->num_rows() >= max_row_group_length) {
-      RETURN_NOT_OK(NewBufferedRowGroup());
-    }
-
-    auto WriteBatch = [&](int64_t offset, int64_t size) {
-      std::vector<std::unique_ptr<ArrowColumnWriterV2>> writers;
-      int column_index_start = 0;
-
-      for (int i = 0; i < batch.num_columns(); i++) {
-        ChunkedArray chunked_array{batch.column(i)};
-        ARROW_ASSIGN_OR_RAISE(
-            std::unique_ptr<ArrowColumnWriterV2> writer,
-            ArrowColumnWriterV2::Make(chunked_array, offset, size, schema_manifest_,
-                                      row_group_writer_, column_index_start));
-        column_index_start += writer->leaf_count();
-        if (arrow_properties_->use_threads()) {
-          writers.emplace_back(std::move(writer));
-        } else {
-          RETURN_NOT_OK(writer->Write(&column_write_context_));
-        }
-      }
-
-      if (arrow_properties_->use_threads()) {
-        DCHECK_EQ(parallel_column_write_contexts_.size(), writers.size());
-        RETURN_NOT_OK(::arrow::internal::ParallelFor(
-            static_cast<int>(writers.size()),
-            [&](int i) { return writers[i]->Write(&parallel_column_write_contexts_[i]); },
-            arrow_properties_->executor()));
-      }
-
-      return Status::OK();
-    };
-
     int64_t offset = 0;
     while (offset < batch.num_rows()) {
-      const int64_t batch_size =
-          std::min(max_row_group_length - row_group_writer_->num_rows(),
-                   batch.num_rows() - offset);
-      RETURN_NOT_OK(WriteBatch(offset, batch_size));
-      offset += batch_size;
+      // Without a byte target, retain the existing lazy flush at the end of a batch.
+      ARROW_ASSIGN_OR_RAISE(auto result,
+                            WriteToRowGroup(batch, offset, /*flush=*/target_bytes_ > 0));
+      offset += result.rows_written;
+    }
+    return Status::OK();
+  }
 
-      // Flush current row group writer and create a new writer if it is full.
-      if (row_group_writer_->num_rows() >= max_row_group_length &&
-          offset < batch.num_rows()) {
-        RETURN_NOT_OK(NewBufferedRowGroup());
+  Status SetRowGroupSizeTarget(int64_t target_bytes, int64_t min_rows) override {
+    RETURN_NOT_OK(CheckClosed());
+    if (target_bytes < 0 || min_rows <= 0) {
+      return Status::Invalid("Row-group byte target must be nonnegative and minimum ",
+                             "row count must be positive");
+    }
+    if (target_bytes == target_bytes_ && min_rows == min_rows_) {
+      return Status::OK();
+    }
+    if (row_group_writer_ && !row_group_writer_->closed()) {
+      int64_t rows;
+      PARQUET_CATCH_NOT_OK(rows = row_group_writer_->num_rows());
+      if (row_group_writer_->buffered() && rows >= properties().max_row_group_length()) {
+        // A row-count-only WriteRecordBatch can leave its final, full group buffered.
+        PARQUET_CATCH_NOT_OK(row_group_writer_->Close());
+      } else if (rows > 0) {
+        return Status::Invalid("Cannot change the byte target of a nonempty row group");
       }
     }
-
+    target_bytes_ = target_bytes;
+    min_rows_ = min_rows;
+    rows_until_size_check_ = min_rows;
     return Status::OK();
+  }
+
+  Result<RowGroupWriteResult> WriteRecordBatchToRowGroup(
+      const RecordBatch& batch) override {
+    RETURN_NOT_OK(CheckClosed());
+    if (batch.num_rows() == 0) {
+      return RowGroupWriteResult{0, false};
+    }
+    return WriteToRowGroup(batch, /*offset=*/0, /*flush=*/true);
   }
 
   const WriterProperties& properties() const { return *writer_->properties(); }
@@ -531,6 +516,97 @@ class FileWriterImpl : public FileWriter {
  private:
   friend class FileWriter;
 
+  Status WriteBatchSlice(const RecordBatch& batch, int64_t offset, int64_t size) {
+    std::vector<std::unique_ptr<ArrowColumnWriterV2>> writers;
+    int column_index_start = 0;
+    for (int i = 0; i < batch.num_columns(); i++) {
+      ChunkedArray chunked_array{batch.column(i)};
+      ARROW_ASSIGN_OR_RAISE(
+          auto writer,
+          ArrowColumnWriterV2::Make(chunked_array, offset, size, schema_manifest_,
+                                    row_group_writer_, column_index_start));
+      column_index_start += writer->leaf_count();
+      if (arrow_properties_->use_threads()) {
+        writers.emplace_back(std::move(writer));
+      } else {
+        RETURN_NOT_OK(writer->Write(&column_write_context_));
+      }
+    }
+    if (arrow_properties_->use_threads()) {
+      DCHECK_EQ(parallel_column_write_contexts_.size(), writers.size());
+      return ::arrow::internal::ParallelFor(
+          static_cast<int>(writers.size()),
+          [&](int i) { return writers[i]->Write(&parallel_column_write_contexts_[i]); },
+          arrow_properties_->executor());
+    }
+    return Status::OK();
+  }
+
+  Result<bool> CheckSizeTarget(int64_t rows, int64_t count) {
+    rows_until_size_check_ -= count;
+    if (rows_until_size_check_ > 0) {
+      return false;
+    }
+    int64_t bytes;
+    PARQUET_CATCH_NOT_OK(bytes = row_group_writer_->estimated_buffered_size_for_target());
+    if (bytes >= target_bytes_) {
+      return true;
+    }
+    // Bound the interval even if subsequent rows have very different sizes. If all
+    // values so far are null, grow the probe gradually until there is a size estimate.
+    const auto limit = properties().write_batch_size();
+    if (bytes == 0) {
+      rows_until_size_check_ = std::min(rows, limit);
+    } else {
+      const double remaining_rows =
+          static_cast<double>(target_bytes_ - bytes) * rows / bytes;
+      rows_until_size_check_ =
+          remaining_rows >= static_cast<double>(limit)
+              ? limit
+              : std::max<int64_t>(1, static_cast<int64_t>(remaining_rows));
+    }
+    return false;
+  }
+
+  Result<RowGroupWriteResult> WriteToRowGroup(const RecordBatch& batch, int64_t offset,
+                                              bool flush) {
+    const int64_t max_rows = properties().max_row_group_length();
+    if (max_rows <= 0 || properties().write_batch_size() <= 0) {
+      return Status::Invalid("Row-group length and write batch size must be positive");
+    }
+    int64_t rows = 0;
+    const bool open_buffered_group = row_group_writer_ && row_group_writer_->buffered() &&
+                                     !row_group_writer_->closed();
+    if (open_buffered_group) {
+      PARQUET_CATCH_NOT_OK(rows = row_group_writer_->num_rows());
+    }
+    if (!open_buffered_group || rows >= max_rows) {
+      RETURN_NOT_OK(NewBufferedRowGroup());
+      rows = 0;
+    }
+    const int64_t start = offset;
+    while (offset < batch.num_rows()) {
+      int64_t count = std::min(max_rows - rows, batch.num_rows() - offset);
+      if (target_bytes_ > 0) {
+        count = std::min(count, rows_until_size_check_);
+      }
+      RETURN_NOT_OK(WriteBatchSlice(batch, offset, count));
+      offset += count;
+      rows += count;
+      bool complete = rows == max_rows;
+      if (target_bytes_ > 0 && !complete) {
+        ARROW_ASSIGN_OR_RAISE(complete, CheckSizeTarget(rows, count));
+      }
+      if (complete) {
+        if (flush) {
+          PARQUET_CATCH_NOT_OK(row_group_writer_->Close());
+        }
+        return RowGroupWriteResult{offset - start, true};
+      }
+    }
+    return RowGroupWriteResult{offset - start, false};
+  }
+
   std::shared_ptr<::arrow::Schema> schema_;
 
   SchemaManifest schema_manifest_;
@@ -540,6 +616,9 @@ class FileWriterImpl : public FileWriter {
   ArrowWriteContext column_write_context_;
   std::shared_ptr<ArrowWriterProperties> arrow_properties_;
   bool closed_;
+  int64_t target_bytes_ = 0;
+  int64_t min_rows_ = 1;
+  int64_t rows_until_size_check_ = 1;
 
   /// If arrow_properties_.use_threads() is true, the vector size is equal to
   /// schema_->num_fields() to make it thread-safe. Otherwise, the vector is
@@ -548,6 +627,14 @@ class FileWriterImpl : public FileWriter {
 };
 
 FileWriter::~FileWriter() {}
+
+Status FileWriter::SetRowGroupSizeTarget(int64_t, int64_t) {
+  return Status::NotImplemented("Buffered row-group byte targets are not supported");
+}
+
+Result<RowGroupWriteResult> FileWriter::WriteRecordBatchToRowGroup(const RecordBatch&) {
+  return Status::NotImplemented("Writing up to a row-group boundary is not supported");
+}
 
 Status FileWriter::Make(::arrow::MemoryPool* pool,
                         std::unique_ptr<ParquetFileWriter> writer,
