@@ -31,6 +31,7 @@ if [ ! -s "${rat_jar}" ]; then
   rat_download=$(mktemp "${rat_jar}.XXXXXX")
   trap 'rm -f "${rat_download}"' EXIT
   curl --fail --silent --show-error --location --retry 3 \
+    --connect-timeout 15 --max-time 60 --retry-max-time 120 \
     --output "${rat_download}" \
     "https://repo.maven.apache.org/maven2/org/apache/rat/apache-rat/${RAT_VERSION}/${rat_jar}"
   mv "${rat_download}" "${rat_jar}"
