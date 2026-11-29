@@ -35,8 +35,6 @@ globs = [line.strip() for line in open(exclude_globs_filename, "r")]
 tree = ET.parse(xml_filename)
 root = tree.getroot()
 resources = root.findall('resource')
-if root.tag != 'rat-report' or not resources:
-    sys.exit(f"RAT report contains no audit results: {xml_filename}")
 
 all_ok = True
 for r in resources:

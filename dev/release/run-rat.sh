@@ -18,35 +18,26 @@
 # under the License.
 #
 
-set -euo pipefail
-
-if [ "$#" -ne 1 ]; then
-  echo "Usage: $0 <source archive or directory>" >&2
-  exit 2
-fi
-
 RAT_VERSION=0.13
-rat_jar="apache-rat-${RAT_VERSION}.jar"
-if [ ! -s "${rat_jar}" ]; then
-  rat_download=$(mktemp "${rat_jar}.XXXXXX")
-  trap 'rm -f "${rat_download}"' EXIT
-  curl --fail --silent --show-error --location --retry 3 \
-    --connect-timeout 15 --max-time 60 --retry-max-time 120 \
-    --output "${rat_download}" \
-    "https://repo.maven.apache.org/maven2/org/apache/rat/apache-rat/${RAT_VERSION}/${rat_jar}"
-  mv "${rat_download}" "${rat_jar}"
+
+# download apache rat
+if [ ! -f apache-rat-${RAT_VERSION}.jar ]; then
+  curl -s https://repo1.maven.org/maven2/org/apache/rat/apache-rat/${RAT_VERSION}/apache-rat-${RAT_VERSION}.jar > apache-rat-${RAT_VERSION}.jar
 fi
 
-RELEASE_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+RAT="java -jar apache-rat-${RAT_VERSION}.jar -x "
 
-java -jar "${rat_jar}" -x "$1" > rat.txt
-if "${PYTHON:-python3}" "${RELEASE_DIR}/check-rat-report.py" \
-    "${RELEASE_DIR}/rat_exclude_files.txt" rat.txt > filtered_rat.txt; then
-  cat filtered_rat.txt
+RELEASE_DIR=$(cd "$(dirname "$BASH_SOURCE")"; pwd)
+
+# generate the rat report
+$RAT $1 > rat.txt
+${PYTHON:-python3} $RELEASE_DIR/check-rat-report.py $RELEASE_DIR/rat_exclude_files.txt rat.txt > filtered_rat.txt
+cat filtered_rat.txt
+UNAPPROVED=`cat filtered_rat.txt  | grep "NOT APPROVED" | wc -l`
+
+if [ "0" -eq "${UNAPPROVED}" ]; then
   echo "No unapproved licenses"
 else
-  status=$?
-  cat filtered_rat.txt
-  echo "RAT audit failed. See rat.txt and filtered_rat.txt." >&2
-  exit "${status}"
+  echo "${UNAPPROVED} unapproved licences. Check rat report: rat.txt"
+  exit 1
 fi

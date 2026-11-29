@@ -18,22 +18,17 @@
 name: Dev
 
 on:
-  # Feature branches use the pull request workflow.
+  # always trigger except Dependabot "push"
   push:
     branches:
-      - 'main'
-      - 'master'
-      - 'dremio'
-      - 'dremio_*'
-      - 'dremio-*'
-      - 'rel-*'
-      - '*-patched'
+      - '**'
+      - '!dependabot/**'
     tags:
       - '**'
   pull_request:
 
 concurrency:
-  group: ${{ github.repository }}-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.repository }}-${{ github.head_ref || github.sha }}-${{ github.workflow }}
   cancel-in-progress: true
 
 permissions:
