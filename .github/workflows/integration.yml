@@ -18,16 +18,10 @@
 name: Integration
 
 on:
-  # Feature branches use the pull request workflow.
   push:
     branches:
-      - 'main'
-      - 'master'
-      - 'dremio'
-      - 'dremio_*'
-      - 'dremio-*'
-      - 'rel-*'
-      - '*-patched'
+      - '**'
+      - '!dependabot/**'
     tags:
       - '**'
     paths:
@@ -53,7 +47,7 @@ on:
       - 'ruby/red-arrow-format/**'
 
 concurrency:
-  group: ${{ github.repository }}-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.repository }}-${{ github.head_ref || github.sha }}-${{ github.workflow }}
   cancel-in-progress: true
 
 permissions:
