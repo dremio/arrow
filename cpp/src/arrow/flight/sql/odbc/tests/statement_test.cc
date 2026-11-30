@@ -2307,8 +2307,8 @@ TYPED_TEST(StatementTest, TestSQLCancelOnIdleStatement) {
   EXPECT_EQ(1, val);
 }
 
-// GH-55800 TODO: Implement mock server that can run an interruptible query, and add a test
-// that cancels it and verifies execution actually stops server-side.
+// GH-55800 TODO: Implement mock server that can run an interruptible query, and add a
+// test that cancels it and verifies execution actually stops server-side.
 
 // Regression test for GH-55790: SQLCancel must be safe to call from a thread other
 // than the one fetching rows, and must cause a blocked/in-progress fetch to stop
