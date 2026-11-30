@@ -39,6 +39,12 @@ class FlightStreamChunkBuffer {
   // Set only when Cancel() actually interrupts an in-progress fetch (see Cancel()),
   // so GetNext() can tell a cancellation apart from a normal end of stream.
   std::atomic<bool> cancelled_{false};
+  // True only while a GetNext() call is blocked waiting for a chunk, so Cancel()
+  // can tell an in-progress fetch apart from an idle statement: whether the
+  // background producers have finished pulling data from the server is not the
+  // same thing, and using it as a proxy raced with producers for small/fast
+  // queries, causing Cancel() to fire on a statement nothing was fetching from.
+  std::atomic<bool> fetch_in_progress_{false};
 
  public:
   FlightStreamChunkBuffer(FlightSqlClient& flight_sql_client,

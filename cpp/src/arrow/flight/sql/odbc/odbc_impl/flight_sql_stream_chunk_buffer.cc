@@ -87,6 +87,12 @@ FlightStreamChunkBuffer::FlightStreamChunkBuffer(
 }
 
 bool FlightStreamChunkBuffer::GetNext(FlightStreamChunk* chunk) {
+  fetch_in_progress_ = true;
+  struct ScopedFetchFlag {
+    std::atomic<bool>& flag;
+    ~ScopedFetchFlag() { flag = false; }
+  } scoped_fetch_flag{fetch_in_progress_};
+
   std::pair<Result<FlightStreamChunk>, std::shared_ptr<FlightSqlClient>>
       closeable_endpoint_stream_pair;
   if (!queue_.Pop(&closeable_endpoint_stream_pair)) {
@@ -112,9 +118,10 @@ void FlightStreamChunkBuffer::Close() { queue_.Close(); }
 
 void FlightStreamChunkBuffer::Cancel() {
   std::lock_guard<std::mutex> guard(readers_mutex_);
-  // Per ODBC 3.5, SQLCancel has no effect when no processing is active.
-  // If all producers have finished, keep the buffered rows.
-  if (!queue_.HasActiveProducers()) {
+  // Per ODBC 3.5, SQLCancel has no effect when no processing is active: only
+  // interrupt a GetNext() that is actually blocked waiting for a chunk, and
+  // otherwise leave the producers and any already-buffered rows alone.
+  if (!fetch_in_progress_) {
     return;
   }
 
