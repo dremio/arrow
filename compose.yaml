@@ -600,6 +600,7 @@ services:
       ARROW_PARQUET: "OFF"
       ARROW_S3: "OFF"
       ARROW_SUBSTRAIT: "OFF"
+      ARROW_TEST_LINKAGE: static
     volumes:
       - .:/arrow:delegated
       - ${DOCKER_VOLUME_PREFIX}almalinux-ccache:/ccache:delegated

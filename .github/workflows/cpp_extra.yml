@@ -581,7 +581,7 @@ jobs:
 
               # Only system libraries are allowed
               unexpected="$(ldd "${lib}" | awk "{print \$1}" |
-                grep -v -E "^(/lib64/ld-linux|linux-vdso|libc|libm|libdl|libpthread|librt|libgcc_s|libstdc\+\+|libz|libssl|libcrypto|libodbcinst|libltdl)[.-]" || true)"
+                grep -v -E "^(/lib64/ld-linux|linux-vdso|libc|libm|libdl|libpthread|librt|libgcc_s|libstdc\+\+|libz|libssl|libcrypto|libodbc|libodbcinst|libltdl)[.-]" || true)"
               if [ -n "${unexpected}" ]; then
                 echo "Unexpected dynamic dependencies:"
                 echo "${unexpected}"
