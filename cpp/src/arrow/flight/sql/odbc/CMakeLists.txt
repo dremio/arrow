@@ -181,10 +181,11 @@ if(ARROW_FLIGHT_SQL_ODBC_INSTALLER)
         "${CMAKE_CURRENT_SOURCE_DIR}/install/windows/arrow-wix-banner.bmp")
     set(ODBC_DOC_INSTALL_DIR "doc")
   else()
+    set(ODBC_UNIX_FILE_NAME
+        "ArrowFlightSQLODBC-${CPACK_PACKAGE_VERSION_MAJOR}.${ODBC_PACKAGE_VERSION_MINOR}.${ODBC_PACKAGE_VERSION_PATCH}"
+    )
     if(APPLE)
-      set(CPACK_PACKAGE_FILE_NAME
-          "ArrowFlightSQLODBC-${CPACK_PACKAGE_VERSION_MAJOR}.${ODBC_PACKAGE_VERSION_MINOR}.${ODBC_PACKAGE_VERSION_PATCH}"
-      )
+      set(CPACK_PACKAGE_FILE_NAME "${ODBC_UNIX_FILE_NAME}")
       set(CPACK_PACKAGE_INSTALL_DIRECTORY "${CPACK_PACKAGE_NAME}")
 
       set(CPACK_SET_DESTDIR ON)
@@ -198,35 +199,81 @@ if(ARROW_FLIGHT_SQL_ODBC_INSTALLER)
 
       set(ODBC_INSTALL_DIR "arrow-odbc/lib")
       set(ODBC_DOC_INSTALL_DIR "arrow-odbc/doc")
-    endif()
-    # GH-49595: TODO implement DEB installer under `linux-packages`
+    else()
+      # Linux
+      # Only RPM is supported. If DEB support is needed, add new variable `ODBC_PACKAGE_FORMAT`
+      # to differentiate installer format on Linux.
+      set(CPACK_PACKAGE_INSTALL_DIRECTORY "${CPACK_PACKAGE_NAME}")
+      set(CPACK_GENERATOR RPM)
+      set(CPACK_RPM_FILE_NAME "${ODBC_UNIX_FILE_NAME}.rpm")
 
-    # Install ODBC
+      # Set up install and uninstall scripts
+      set(ODBC_INSTALL_SCRIPT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/install/unix")
+      set_property(DIRECTORY
+                   APPEND
+                   PROPERTY CMAKE_CONFIGURE_DEPENDS
+                            "${ODBC_INSTALL_SCRIPT_DIR}/install_odbc.sh"
+                            "${ODBC_INSTALL_SCRIPT_DIR}/install_odbc_ini.sh")
+      file(READ "${ODBC_INSTALL_SCRIPT_DIR}/install_odbc.sh" INSTALL_ODBC_SCRIPT)
+      file(READ "${ODBC_INSTALL_SCRIPT_DIR}/install_odbc_ini.sh" INSTALL_ODBC_INI_SCRIPT)
+      configure_file("${CMAKE_CURRENT_SOURCE_DIR}/install/linux/postinst.in"
+                     "${CMAKE_CURRENT_BINARY_DIR}/postinst" @ONLY)
+      set(CPACK_RPM_POST_INSTALL_SCRIPT_FILE "${CMAKE_CURRENT_BINARY_DIR}/postinst")
+      set(CPACK_RPM_POST_UNINSTALL_SCRIPT_FILE
+          "${CMAKE_CURRENT_SOURCE_DIR}/install/linux/postrm")
+
+      # Enable automatic shared libraries dependency detection
+      set(CPACK_RPM_PACKAGE_AUTOREQ "yes")
+      # Enable automatic provided libraries detection.
+      set(CPACK_RPM_PACKAGE_AUTOPROV "yes")
+      # unixODBC is required to run install script
+      set(CPACK_RPM_PACKAGE_REQUIRES "unixODBC")
+      set(CPACK_COMPONENTS_ALL_IN_ONE_PACKAGE 1)
+      set(CPACK_RPM_COMPONENT_INSTALL ON)
+
+      set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
+      set(ODBC_INSTALL_DIR "lib64/arrow-odbc/lib")
+      set(ODBC_DOC_INSTALL_DIR "lib64/arrow-odbc/doc")
+
+      # Enable full RELRO
+      target_link_options(arrow_flight_sql_odbc_shared PRIVATE "LINKER:-z,relro,-z,now")
+      # Strip debug symbols from driver to reduce install size
+      set(CPACK_STRIP_FILES ON)
+
+      set(CPACK_RPM_PACKAGE_LICENSE "Apache-2.0")
+      set(CPACK_RPM_USER_FILELIST
+          "%license ${CPACK_PACKAGING_INSTALL_PREFIX}/${ODBC_DOC_INSTALL_DIR}/LICENSE.txt"
+          "%license ${CPACK_PACKAGING_INSTALL_PREFIX}/${ODBC_DOC_INSTALL_DIR}/NOTICE.txt")
+    endif()
+
+    # Install ODBC on unix
     install(TARGETS arrow_flight_sql_odbc_shared
             DESTINATION "${ODBC_INSTALL_DIR}"
             COMPONENT ArrowFlightSQLODBC)
 
-    # Install temporary driver registration scripts, they will be removed after driver registration is complete
-    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/install/unix/install_odbc.sh"
-            DESTINATION "${ODBC_INSTALL_DIR}"
-            COMPONENT ArrowFlightSQLODBC
-            PERMISSIONS OWNER_EXECUTE
-                        OWNER_WRITE
-                        OWNER_READ
-                        GROUP_EXECUTE
-                        GROUP_READ
-                        WORLD_EXECUTE
-                        WORLD_READ)
-    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/install/unix/install_odbc_ini.sh"
-            DESTINATION "${ODBC_INSTALL_DIR}"
-            COMPONENT ArrowFlightSQLODBC
-            PERMISSIONS OWNER_EXECUTE
-                        OWNER_WRITE
-                        OWNER_READ
-                        GROUP_EXECUTE
-                        GROUP_READ
-                        WORLD_EXECUTE
-                        WORLD_READ)
+    if(APPLE)
+      # Install temporary driver registration scripts, they will be removed after driver registration is complete
+      install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/install/unix/install_odbc.sh"
+              DESTINATION "${ODBC_INSTALL_DIR}"
+              COMPONENT ArrowFlightSQLODBC
+              PERMISSIONS OWNER_EXECUTE
+                          OWNER_WRITE
+                          OWNER_READ
+                          GROUP_EXECUTE
+                          GROUP_READ
+                          WORLD_EXECUTE
+                          WORLD_READ)
+      install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/install/unix/install_odbc_ini.sh"
+              DESTINATION "${ODBC_INSTALL_DIR}"
+              COMPONENT ArrowFlightSQLODBC
+              PERMISSIONS OWNER_EXECUTE
+                          OWNER_WRITE
+                          OWNER_READ
+                          GROUP_EXECUTE
+                          GROUP_READ
+                          WORLD_EXECUTE
+                          WORLD_READ)
+    endif()
   endif()
 
   # Install documentation files
@@ -248,7 +295,7 @@ if(ARROW_FLIGHT_SQL_ODBC_INSTALLER)
     # Upgrade GUID is required to be unchanged for ODBC installer to upgrade
     set(CPACK_WIX_UPGRADE_GUID "DBF27A18-F8BF-423F-9E3A-957414D52C4B")
   elseif(APPLE)
-    # macOS and Linux
+    # macOS
     set(CPACK_GENERATOR "productbuild")
   endif()
 

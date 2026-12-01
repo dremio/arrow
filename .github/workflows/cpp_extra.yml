@@ -496,6 +496,128 @@ jobs:
         continue-on-error: true
         run: archery docker push ubuntu-cpp-odbc
 
+  odbc-linux-rpm:
+    needs: check-enabled
+    if: needs.check-enabled.outputs.is_enabled == 'true'
+    name: ODBC Linux RPM AMD64 AlmaLinux 9
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      ARCH: amd64
+    steps:
+      - name: Checkout Arrow
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          submodules: recursive
+      - name: Setup Python on hosted runner
+        uses: actions/setup-python@v7
+        with:
+          python-version: 3
+      - name: Setup Archery
+        run: python3 -m pip install -e dev/archery[docker]
+      - name: Set Up Dremio Instance
+        run: |
+          docker compose up -d dremio
+          cpp/src/arrow/flight/sql/odbc/tests/dremio/set_up_dremio_instance.sh
+      - name: Restore Docker Volumes
+        uses: actions/cache/restore@v6
+        with:
+          path: .docker
+          key: docker-volumes-odbc-linux-rpm-${{ github.run_id }}
+          restore-keys: |
+            docker-volumes-odbc-linux-rpm-
+      # Builds the ODBC driver, generates the RPM, installs it and runs the
+      # ODBC tests against the installed driver.
+      - name: Build, Package and Test
+        env:
+          ARCHERY_DOCKER_USER: ${{ secrets.DOCKERHUB_USER }}
+          ARCHERY_DOCKER_PASSWORD: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          # GH-40558: reduce ASLR to avoid ASAN/LSAN crashes
+          sudo sysctl -w vm.mmap_rnd_bits=28
+          source ci/scripts/util_enable_core_dumps.sh
+          archery docker run almalinux-cpp-odbc
+      # Save right after the build so the cache is kept even if a later step
+      # fails or hits the job timeout.
+      - name: Save Docker Volumes
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: .docker
+          key: docker-volumes-odbc-linux-rpm-${{ github.run_id }}
+      - name: Upload ODBC RPM to the job
+        uses: actions/upload-artifact@v7
+        with:
+          name: flight-sql-odbc-rpm-installer-AMD64
+          path: build/cpp/ArrowFlightSQLODBC-*.rpm
+          if-no-files-found: error
+
+  odbc-linux-rpm-verify:
+    needs: odbc-linux-rpm
+    name: ODBC RPM verify AlmaLinux ${{ matrix.almalinux }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # AlmaLinux is binary-compatible with RHEL
+        almalinux: ["9", "10"]
+    steps:
+      - name: Download RPM
+        uses: actions/download-artifact@v8
+        with:
+          name: flight-sql-odbc-rpm-installer-AMD64
+      - name: Install and verify RPM
+        run: |
+          docker run --rm --platform linux/amd64 \
+            -v "$(pwd)":/rpm:ro \
+            almalinux:${{ matrix.almalinux }} \
+            bash -euxo pipefail -c '
+              driver="Apache Arrow Flight SQL ODBC Driver"
+              # read the package name from RPM
+              pkg="$(rpm -qp --qf "%{NAME}" /rpm/ArrowFlightSQLODBC-*.rpm)"
+
+              dnf install -y unixODBC /rpm/ArrowFlightSQLODBC-*.rpm
+
+              lib=/usr/lib64/arrow-odbc/lib/libarrow_flight_sql_odbc.so
+              odbcinst -q -d -n "${driver}"
+              grep -q "^\[Apache Arrow Flight SQL ODBC DSN\]" /etc/odbc.ini
+
+              # The driver must resolve all of its dependencies
+              ldd "${lib}"
+              if ldd "${lib}" | grep -F "not found"; then
+                echo "Unresolved dependencies in ${lib}"
+                exit 1
+              fi
+
+              # Only system libraries are allowed
+              unexpected="$(ldd "${lib}" | awk "{print \$1}" |
+                grep -v -E "^(/lib64/ld-linux|linux-vdso|libc|libm|libdl|libpthread|librt|libgcc_s|libstdc\+\+|libz|libssl|libcrypto|libodbc|libodbcinst|libltdl)[.-]" || true)"
+              if [ -n "${unexpected}" ]; then
+                echo "Unexpected dynamic dependencies:"
+                echo "${unexpected}"
+                exit 1
+              fi
+
+              # Reinstalling keeps the driver registered and the user DSNs
+              printf "\n[user_dsn]\nDriver=%s\n" "${driver}" >> /etc/odbc.ini
+              rpm -U --replacepkgs /rpm/ArrowFlightSQLODBC-*.rpm
+              odbcinst -q -d -n "${driver}"
+              grep -q "^\[user_dsn\]" /etc/odbc.ini
+
+              # Removing deregisters the driver and the files but keeps the DSNs
+              rpm -e "${pkg}"
+              if odbcinst -q -d -n "${driver}"; then
+                echo "Driver is still registered after removal"
+                exit 1
+              fi
+              grep -q "^\[user_dsn\]" /etc/odbc.ini
+              test ! -e /usr/lib64/arrow-odbc
+            '
+
   odbc-macos:
     needs: check-enabled
     if: needs.check-enabled.outputs.is_enabled == 'true'
@@ -969,6 +1091,8 @@ jobs:
       - jni-macos
       - msvc-arm64
       - odbc-linux
+      - odbc-linux-rpm
+      - odbc-linux-rpm-verify
       - odbc-macos
       - odbc-macos-universal
       - odbc-macos-universal-verify
