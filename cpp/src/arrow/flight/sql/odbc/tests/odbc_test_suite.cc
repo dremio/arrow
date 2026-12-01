@@ -517,6 +517,35 @@ void VerifyOdbcErrorState(SQLSMALLINT handle_type, SQLHANDLE handle,
   EXPECT_EQ(expected_state, SqlWcharToString(sql_state));
 }
 
+void VerifyOdbcErrorStateOneOf(SQLSMALLINT handle_type, SQLHANDLE handle,
+                               std::initializer_list<std::string_view> expected_states) {
+  using ODBC::SqlWcharToString;
+
+  SQLWCHAR sql_state[7] = {};
+  SQLINTEGER native_code;
+
+  SQLWCHAR message[kOdbcBufferSize] = {};
+  SQLSMALLINT real_len = 0;
+
+  // On Windows, real_len is in bytes. On Linux, real_len is in chars.
+  // So, not using real_len
+  SQLGetDiagRec(handle_type, handle, 1, sql_state, &native_code, message, kOdbcBufferSize,
+                &real_len);
+
+  std::string actual_state = SqlWcharToString(sql_state);
+  for (const auto& expected_state : expected_states) {
+    if (expected_state == actual_state) return;
+  }
+
+  std::string expected_states_joined;
+  for (const auto& expected_state : expected_states) {
+    if (!expected_states_joined.empty()) expected_states_joined += ", ";
+    expected_states_joined += expected_state;
+  }
+  ADD_FAILURE() << "Expected SQLSTATE to be one of [" << expected_states_joined
+                << "], but was: " << actual_state;
+}
+
 std::string GetOdbcErrorMessage(SQLSMALLINT handle_type, SQLHANDLE handle) {
   using ODBC::SqlWcharToString;
 
