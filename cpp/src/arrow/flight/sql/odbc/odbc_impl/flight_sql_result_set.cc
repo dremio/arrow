@@ -66,6 +66,10 @@ size_t FlightSqlResultSet::Move(size_t rows, size_t bind_offset, size_t bind_typ
   // Consider it might be the first call to Move() and current_chunk is not
   // populated yet
   assert(rows > 0);
+  // Mark the whole call, not just whichever GetNext() calls happen inside it, as an
+  // in-progress fetch: Cancel() must be able to interrupt rows being read out of an
+  // already-buffered chunk too, not only a GetNext() blocked waiting for the next one.
+  FlightStreamChunkBuffer::FetchGuard fetch_guard(chunk_buffer_);
   if (current_chunk_.data == nullptr) {
     if (!chunk_buffer_.GetNext(&current_chunk_)) {
       return 0;

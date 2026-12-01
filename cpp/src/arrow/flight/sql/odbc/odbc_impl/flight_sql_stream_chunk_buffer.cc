@@ -87,12 +87,9 @@ FlightStreamChunkBuffer::FlightStreamChunkBuffer(
 }
 
 bool FlightStreamChunkBuffer::GetNext(FlightStreamChunk* chunk) {
-  fetch_in_progress_ = true;
-  struct ScopedFetchFlag {
-    std::atomic<bool>& flag;
-    ~ScopedFetchFlag() { flag = false; }
-  } scoped_fetch_flag{fetch_in_progress_};
-
+  // fetch_in_progress_ is set by the caller's FetchGuard for the whole fetch
+  // operation, which may span several GetNext() calls; this call itself does not
+  // own that flag.
   std::pair<Result<FlightStreamChunk>, std::shared_ptr<FlightSqlClient>>
       closeable_endpoint_stream_pair;
   if (!queue_.Pop(&closeable_endpoint_stream_pair)) {

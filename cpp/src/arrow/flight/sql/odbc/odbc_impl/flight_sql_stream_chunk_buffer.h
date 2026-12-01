@@ -39,8 +39,8 @@ class FlightStreamChunkBuffer {
   // Set only when Cancel() actually interrupts an in-progress fetch (see Cancel()),
   // so GetNext() can tell a cancellation apart from a normal end of stream.
   std::atomic<bool> cancelled_{false};
-  // True only while a GetNext() call is blocked waiting for a chunk, so Cancel()
-  // can tell an in-progress fetch apart from an idle statement: whether the
+  // True for the whole duration of a fetch operation (see FetchGuard below), so
+  // Cancel() can tell an in-progress fetch apart from an idle statement: whether the
   // background producers have finished pulling data from the server is not the
   // same thing, and using it as a proxy raced with producers for small/fast
   // queries, causing Cancel() to fire on a statement nothing was fetching from.
@@ -63,6 +63,24 @@ class FlightStreamChunkBuffer {
   void Cancel();
 
   bool GetNext(FlightStreamChunk* chunk);
+
+  // RAII marker for the full duration of a fetch operation, which may call GetNext()
+  // more than once to walk across several chunks. Holding this guard for that whole
+  // span, rather than only while a single GetNext() call is blocked, lets Cancel()
+  // interrupt a fetch even in the gap between two chunk pops (e.g. while rows from
+  // an already-buffered chunk are still being consumed).
+  class FetchGuard {
+   public:
+    explicit FetchGuard(FlightStreamChunkBuffer& buffer) : buffer_(buffer) {
+      buffer_.fetch_in_progress_ = true;
+    }
+    FetchGuard(const FetchGuard&) = delete;
+    FetchGuard& operator=(const FetchGuard&) = delete;
+    ~FetchGuard() { buffer_.fetch_in_progress_ = false; }
+
+   private:
+    FlightStreamChunkBuffer& buffer_;
+  };
 };
 
 }  // namespace arrow::flight::sql::odbc
