@@ -204,21 +204,20 @@ if(ARROW_FLIGHT_SQL_ODBC_INSTALLER)
       set(ODBC_DOC_INSTALL_DIR "arrow-odbc/doc")
     else()
       # Linux
+      # Assume Linux only support RPM. Add new variable `ODBC_PACKAGE_FORMAT` to differentiate if we
+      # want to support DEB
       set(CPACK_PACKAGE_INSTALL_DIRECTORY "${CPACK_PACKAGE_NAME}")
-      if("${ODBC_PACKAGE_FORMAT}" STREQUAL "RPM")
-        set(CPACK_GENERATOR RPM)
-        set(CPACK_RPM_FILE_NAME "${ODBC_UNIX_FILE_NAME}.rpm")
-        set(CPACK_RPM_POST_INSTALL_SCRIPT_FILE
-            "${CMAKE_CURRENT_SOURCE_DIR}/install/linux/postinst")
-        # The ODBC library bundles its dependencies, only the system
-        # libraries are needed.
-        set(CPACK_RPM_PACKAGE_AUTOREQPROV "no")
-        set(CPACK_COMPONENTS_ALL_IN_ONE_PACKAGE 1)
-        set(CPACK_RPM_COMPONENT_INSTALL ON)
-      else()
-        message(FATAL_ERROR "ODBC_PACKAGE_FORMAT '${ODBC_PACKAGE_FORMAT}' must be RPM for Linux installer."
-        )
-      endif()
+      set(CPACK_GENERATOR RPM)
+      set(CPACK_RPM_FILE_NAME "${ODBC_UNIX_FILE_NAME}.rpm")
+      set(CPACK_RPM_POST_INSTALL_SCRIPT_FILE
+          "${CMAKE_CURRENT_SOURCE_DIR}/install/linux/postinst")
+      # The ODBC library bundles its dependencies, only the system
+      # libraries are needed. Declare them explicitly because automatic
+      # dependency detection is disabled.
+      set(CPACK_RPM_PACKAGE_AUTOREQPROV "no")
+      set(CPACK_RPM_PACKAGE_REQUIRES "openssl-libs, unixODBC")
+      set(CPACK_COMPONENTS_ALL_IN_ONE_PACKAGE 1)
+      set(CPACK_RPM_COMPONENT_INSTALL ON)
 
       set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
       set(ODBC_INSTALL_DIR "lib64/arrow-odbc/lib")
