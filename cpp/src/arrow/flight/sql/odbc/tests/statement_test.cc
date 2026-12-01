@@ -2299,12 +2299,28 @@ TYPED_TEST(StatementTest, TestSQLCancelOnIdleStatement) {
 
   ASSERT_EQ(SQL_SUCCESS, SQLCancel(this->stmt));
 
+#ifdef _WIN32
+  // The Windows Driver Manager forwards SQLCancel straight to the driver, and per
+  // ODBC 3.5 it has no effect when no fetch is in progress: the cursor stays open
+  // and fetching proceeds normally.
   ASSERT_EQ(SQL_SUCCESS, SQLFetch(this->stmt))
       << GetOdbcErrorMessage(SQL_HANDLE_STMT, this->stmt);
 
   SQLINTEGER val;
   ASSERT_EQ(SQL_SUCCESS, SQLGetData(this->stmt, 1, SQL_C_LONG, &val, 0, nullptr));
   EXPECT_EQ(1, val);
+#else
+  // unixODBC and iODBC instead apply the legacy ODBC 2.x behavior unconditionally:
+  // SQLCancel with no function in progress and an open cursor closes that cursor,
+  // the same as SQLFreeStmt(SQL_CLOSE), before the call ever reaches the driver.
+  // This is a Driver Manager limitation that the driver cannot prevent.
+  ASSERT_EQ(SQL_ERROR, SQLFetch(this->stmt));
+#  ifdef __APPLE__
+  VerifyOdbcErrorState(SQL_HANDLE_STMT, this->stmt, kErrorStateS1010);
+#  else
+  VerifyOdbcErrorState(SQL_HANDLE_STMT, this->stmt, kErrorStateHY010);
+#  endif  // __APPLE__
+#endif    // _WIN32
 }
 
 // GH-55800 TODO: Implement mock server that can run an interruptible query, and add a
@@ -2354,10 +2370,21 @@ TYPED_TEST(StatementTest, TestSQLCancelDuringFetch) {
   fetch_thread.join();
 
   // The cancel should have interrupted the fetch well before all 160000 rows were
-  // read, and the interrupted SQLFetch must report HY008 (operation canceled).
+  // read, and the interrupted SQLFetch must report an error.
   EXPECT_LT(rows_fetched.load(), 160000);
   ASSERT_EQ(SQL_ERROR, final_rc);
+#ifdef _WIN32
+  // On Windows the cancellation reaches the driver untouched, so the interrupted
+  // SQLFetch reports HY008 (operation canceled) as the driver intended.
   VerifyOdbcErrorState(SQL_HANDLE_STMT, this->stmt, kErrorStateHY008);
+#elif defined(__APPLE__)
+  // iODBC's own sequence bookkeeping (see TestSQLCancelOnIdleStatement) intercepts
+  // the driver's HY008 diagnostic with its own function sequence error instead.
+  VerifyOdbcErrorState(SQL_HANDLE_STMT, this->stmt, kErrorStateS1010);
+#else
+  // unixODBC does the same, reporting HY010 instead of the driver's HY008.
+  VerifyOdbcErrorState(SQL_HANDLE_STMT, this->stmt, kErrorStateHY010);
+#endif
 }
 
 }  // namespace arrow::flight::sql::odbc
