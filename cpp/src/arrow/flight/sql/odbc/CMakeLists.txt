@@ -184,10 +184,11 @@ if(ARROW_FLIGHT_SQL_ODBC_INSTALLER)
         "${CMAKE_CURRENT_SOURCE_DIR}/install/windows/arrow-wix-banner.bmp")
     set(ODBC_DOC_INSTALL_DIR "doc")
   else()
+    set(ODBC_UNIX_FILE_NAME
+        "ArrowFlightSQLODBC-${CPACK_PACKAGE_VERSION_MAJOR}.${ODBC_PACKAGE_VERSION_MINOR}.${ODBC_PACKAGE_VERSION_PATCH}"
+    )
     if(APPLE)
-      set(CPACK_PACKAGE_FILE_NAME
-          "ArrowFlightSQLODBC-${CPACK_PACKAGE_VERSION_MAJOR}.${ODBC_PACKAGE_VERSION_MINOR}.${ODBC_PACKAGE_VERSION_PATCH}"
-      )
+      set(CPACK_PACKAGE_FILE_NAME "${ODBC_UNIX_FILE_NAME}")
       set(CPACK_PACKAGE_INSTALL_DIRECTORY "${CPACK_PACKAGE_NAME}")
 
       set(CPACK_SET_DESTDIR ON)
@@ -201,8 +202,28 @@ if(ARROW_FLIGHT_SQL_ODBC_INSTALLER)
 
       set(ODBC_INSTALL_DIR "arrow-odbc/lib")
       set(ODBC_DOC_INSTALL_DIR "arrow-odbc/doc")
+    else()
+      # Linux
+      set(CPACK_PACKAGE_INSTALL_DIRECTORY "${CPACK_PACKAGE_NAME}")
+      if("${ODBC_PACKAGE_FORMAT}" STREQUAL "RPM")
+        set(CPACK_GENERATOR RPM)
+        set(CPACK_RPM_FILE_NAME "${ODBC_UNIX_FILE_NAME}.rpm")
+        set(CPACK_RPM_POST_INSTALL_SCRIPT_FILE
+            "${CMAKE_CURRENT_SOURCE_DIR}/install/linux/postinst")
+        # The ODBC library bundles its dependencies, only the system
+        # libraries are needed.
+        set(CPACK_RPM_PACKAGE_AUTOREQPROV "no")
+        set(CPACK_COMPONENTS_ALL_IN_ONE_PACKAGE 1)
+        set(CPACK_RPM_COMPONENT_INSTALL ON)
+      else()
+        message(FATAL_ERROR "ODBC_PACKAGE_FORMAT '${ODBC_PACKAGE_FORMAT}' must be RPM for Linux installer."
+        )
+      endif()
+
+      set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
+      set(ODBC_INSTALL_DIR "lib64/arrow-odbc/lib")
+      set(ODBC_DOC_INSTALL_DIR "lib64/arrow-odbc/doc")
     endif()
-    # GH-49595: TODO implement DEB installer under `linux-packages`
 
     # Install ODBC
     install(TARGETS arrow_flight_sql_odbc_shared
