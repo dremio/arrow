@@ -581,10 +581,8 @@ services:
       ARROW_BUILD_STATIC: "ON"
       ARROW_BUILD_TYPE: RELEASE
       # Passed through ARROW_CMAKE_ARGS because cpp_build.sh does not forward
-      # these options.
-      ARROW_CMAKE_ARGS: >-
-        -DARROW_OPENSSL_USE_SHARED=ON
-        -DODBC_PACKAGE_FORMAT=RPM
+      # this option.
+      ARROW_CMAKE_ARGS: -DARROW_OPENSSL_USE_SHARED=ON
       ARROW_CSV: "OFF"
       ARROW_DATASET: "OFF"
       ARROW_DEPENDENCY_SOURCE: BUNDLED
