@@ -2403,9 +2403,8 @@ TYPED_TEST(StatementTest, TestSQLCancelDuringFetch) {
   EXPECT_THAT(GetOdbcErrorState(SQL_HANDLE_STMT, this->stmt),
               ::testing::AnyOf(kErrorStateHY008, kErrorStateS1010));
 #else
-  // unixODBC does the same as iODBC, can return HY010 instead of the driver's HY008.
-  EXPECT_THAT(GetOdbcErrorState(SQL_HANDLE_STMT, this->stmt),
-              ::testing::AnyOf(kErrorStateHY008, kErrorStateHY010));
+  // unixODBC's sequence bookkeeping consistently reports HY010
+  VerifyOdbcErrorState(SQL_HANDLE_STMT, this->stmt, kErrorStateHY010);
 #endif
 }
 
