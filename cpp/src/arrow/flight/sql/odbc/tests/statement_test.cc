@@ -2356,11 +2356,6 @@ TYPED_TEST(StatementTest, TestSQLCancelDuringFetch) {
       }
       rc = SQLGetData(this->stmt, 1, SQL_C_LONG, &val, 0, nullptr);
       if (rc != SQL_SUCCESS) {
-        // A concurrent SQLCancel that races with this exact call can be rejected
-        // by the Driver Manager's own sequence bookkeeping (see
-        // TestSQLCancelOnIdleStatement) even though the row itself was already
-        // fetched successfully. That is as much a sign of interruption as a
-        // failing SQLFetch, so treat it the same way instead of asserting success.
         final_rc = rc;
         break;
       }
@@ -2368,13 +2363,13 @@ TYPED_TEST(StatementTest, TestSQLCancelDuringFetch) {
     }
     fetch_done = true;
   });
-  // A joinable std::thread whose destructor runs while still joinable calls
-  // std::terminate(), crashing the whole test binary. Guarantee fetch_thread is
-  // always joined, even if a fatal ASSERT_* below returns out of this test early.
+  // Guarantee fetch_thread is always joined
   struct JoinOnExit {
     std::thread& t;
     ~JoinOnExit() {
-      if (t.joinable()) t.join();
+      if (t.joinable()) {
+        t.join();
+      }
     }
   } join_fetch_thread_on_exit{fetch_thread};
 
@@ -2382,14 +2377,9 @@ TYPED_TEST(StatementTest, TestSQLCancelDuringFetch) {
     std::this_thread::yield();
   }
 
-  // A single, fixed-delay SQLCancel can easily race harmlessly against an
-  // already-buffered chunk: SQLCancel only has an effect while GetNext() is
-  // actually blocked waiting for the next chunk, and this in-process mock server
-  // can deliver chunks (and sometimes the whole result set) far faster than a
-  // real network round trip would, so there is no fixed delay that reliably
-  // lands inside that brief window. Instead, keep calling SQLCancel until the
-  // fetch thread actually stops; if every attempt misses, the fetch completes
-  // naturally and the loop still ends, so this cannot hang.
+  // The mock server fetches rows so quickly that SQLCancel may not be called
+  // before the fetch finishes. Instead, keep calling SQLCancel in a loop
+  // until the fetch stops.
   while (!fetch_done.load()) {
     SQLCancel(this->stmt);
     std::this_thread::yield();
@@ -2410,12 +2400,12 @@ TYPED_TEST(StatementTest, TestSQLCancelDuringFetch) {
   // intercept a SQLCancel that races with a concurrent fetch, not just an idle
   // one: depending on exactly when it lands, either the driver's own HY008 or
   // the Driver Manager's own function sequence error can legitimately surface.
-  VerifyOdbcErrorStateOneOf(SQL_HANDLE_STMT, this->stmt,
-                            {kErrorStateHY008, kErrorStateS1010});
+  EXPECT_THAT(GetOdbcErrorState(SQL_HANDLE_STMT, this->stmt),
+              ::testing::AnyOf(kErrorStateHY008, kErrorStateS1010));
 #else
-  // unixODBC does the same, surfacing HY010 instead of the driver's HY008.
-  VerifyOdbcErrorStateOneOf(SQL_HANDLE_STMT, this->stmt,
-                            {kErrorStateHY008, kErrorStateHY010});
+  // unixODBC does the same as iODBC, can return HY010 instead of the driver's HY008.
+  EXPECT_THAT(GetOdbcErrorState(SQL_HANDLE_STMT, this->stmt),
+              ::testing::AnyOf(kErrorStateHY008, kErrorStateHY010));
 #endif
 }
 

@@ -31,7 +31,6 @@
 #include <sqltypes.h>
 #include <sqlucode.h>
 
-#include <initializer_list>
 #include <type_traits>
 
 #include "arrow/flight/sql/odbc/odbc_impl/odbc_connection.h"
@@ -247,6 +246,9 @@ bool CompareConnPropertyMap(Connection::ConnPropertyMap map1,
 /// Get error message from ODBC driver using SQLGetDiagRec
 std::string GetOdbcErrorMessage(SQLSMALLINT handle_type, SQLHANDLE handle);
 
+/// Get SQLSTATE from ODBC driver using SQLGetDiagRec
+std::string GetOdbcErrorState(SQLSMALLINT handle_type, SQLHANDLE handle);
+
 static constexpr std::string_view kErrorState01004 = "01004";
 static constexpr std::string_view kErrorState01S02 = "01S02";
 static constexpr std::string_view kErrorState01S07 = "01S07";
@@ -280,10 +282,6 @@ static constexpr std::string_view kErrorStateS1C00 = "S1C00";
 /// Verify ODBC Error State
 void VerifyOdbcErrorState(SQLSMALLINT handle_type, SQLHANDLE handle,
                           std::string_view expected_state);
-
-/// Verify ODBC Error State is one of several acceptable states
-void VerifyOdbcErrorStateOneOf(SQLSMALLINT handle_type, SQLHANDLE handle,
-                               std::initializer_list<std::string_view> expected_states);
 
 /// \brief Write connection string into DSN
 /// \param[in] connection_str the connection string.
