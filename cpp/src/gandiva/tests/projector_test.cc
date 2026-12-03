@@ -24,6 +24,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <initializer_list>
 
 #include "arrow/memory_pool.h"
 #include "gandiva/function_registry.h"
@@ -83,6 +84,46 @@ TEST_F(TestProjector, CacheOnlyConstruction) {
   ASSERT_OK(Projector::TryMakeFromCache(schema, {expr}, SelectionVector::MODE_UINT16,
                                         optimized, &cached));
   EXPECT_EQ(cached, nullptr);
+}
+
+TEST_F(TestProjector, UncachedConstructionDoesNotReadOrWriteCache) {
+  auto input = field("uncached_projector_input", int32());
+  auto schema = arrow::schema({input});
+
+  for (bool optimize : {false, true}) {
+    auto configuration = ConfigurationBuilder().build(optimize);
+    auto warm_expr = TreeExprBuilder::MakeExpression(
+        "add", {input, input}, field("uncached_projector_warm", int32()));
+    std::shared_ptr<Projector> projector;
+    ASSERT_OK(Projector::Make(schema, {warm_expr}, configuration, &projector));
+    ASSERT_FALSE(projector->GetBuiltFromCache());
+
+    ASSERT_OK(Projector::MakeUncached(schema, {warm_expr}, SelectionVector::MODE_NONE,
+                                      configuration, &projector));
+    EXPECT_FALSE(projector->GetBuiltFromCache());
+
+    std::shared_ptr<Projector> cached;
+    ASSERT_OK(Projector::TryMakeFromCache(schema, {warm_expr}, SelectionVector::MODE_NONE,
+                                          configuration, &cached));
+    ASSERT_NE(cached, nullptr);
+    EXPECT_TRUE(cached->GetBuiltFromCache());
+
+    auto cold_expr = TreeExprBuilder::MakeExpression(
+        "subtract", {input, input}, field("uncached_projector_cold", int32()));
+    ASSERT_OK(Projector::MakeUncached(schema, {cold_expr}, SelectionVector::MODE_NONE,
+                                      configuration, &projector));
+    EXPECT_FALSE(projector->GetBuiltFromCache());
+    ASSERT_OK(Projector::TryMakeFromCache(schema, {cold_expr}, SelectionVector::MODE_NONE,
+                                          configuration, &cached));
+    EXPECT_EQ(cached, nullptr);
+
+    ASSERT_OK(Projector::Make(schema, {cold_expr}, configuration, &projector));
+    EXPECT_FALSE(projector->GetBuiltFromCache());
+    ASSERT_OK(Projector::TryMakeFromCache(schema, {cold_expr}, SelectionVector::MODE_NONE,
+                                          configuration, &cached));
+    ASSERT_NE(cached, nullptr);
+    EXPECT_TRUE(cached->GetBuiltFromCache());
+  }
 }
 
 TEST_F(TestProjector, TestProjectCache) {

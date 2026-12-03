@@ -77,6 +77,12 @@ class GANDIVA_EXPORT Projector {
                      std::shared_ptr<Configuration> configuration,
                      std::shared_ptr<Projector>* projector);
 
+  /// Build a projector without reading from or writing to the compiled object cache.
+  static Status MakeUncached(SchemaPtr schema, const ExpressionVector& exprs,
+                             SelectionVector::Mode selection_vector_mode,
+                             std::shared_ptr<Configuration> configuration,
+                             std::shared_ptr<Projector>* projector);
+
   /// Build only from cached object code. A miss returns OK and a null projector.
   static Status TryMakeFromCache(SchemaPtr schema, const ExpressionVector& exprs,
                                  SelectionVector::Mode selection_vector_mode,
@@ -131,10 +137,12 @@ class GANDIVA_EXPORT Projector {
   bool GetBuiltFromCache();
 
  private:
+  enum class CacheMode { kUseCache, kCacheOnly, kBypassCache };
+
   static Status MakeInternal(SchemaPtr schema, const ExpressionVector& exprs,
                              SelectionVector::Mode selection_vector_mode,
                              std::shared_ptr<Configuration> configuration,
-                             bool cache_only, std::shared_ptr<Projector>* projector);
+                             CacheMode cache_mode, std::shared_ptr<Projector>* projector);
 
   Projector(std::unique_ptr<LLVMGenerator> llvm_generator, SchemaPtr schema,
             const FieldVector& output_fields, std::shared_ptr<Configuration>);

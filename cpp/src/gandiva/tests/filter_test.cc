@@ -17,6 +17,10 @@
 
 #include "gandiva/filter.h"
 #include <gtest/gtest.h>
+
+#include <initializer_list>
+#include <string>
+
 #include "arrow/memory_pool.h"
 #include "gandiva/tests/test_util.h"
 #include "gandiva/tree_expr_builder.h"
@@ -69,6 +73,46 @@ TEST_F(TestFilter, CacheOnlyConstruction) {
   ASSERT_OK(cached->Evaluate(*batch, selection));
   ASSERT_EQ(selection->GetNumSlots(), 1);
   EXPECT_EQ(selection->GetIndex(0), 0);
+}
+
+TEST_F(TestFilter, UncachedConstructionDoesNotReadOrWriteCache) {
+  auto input = field("uncached_filter_input", int32());
+  auto schema = arrow::schema({input});
+
+  for (bool optimize : {false, true}) {
+    auto configuration = ConfigurationBuilder().build(optimize);
+    auto make_condition = [&](const std::string& function) {
+      auto node = TreeExprBuilder::MakeFunction(
+          function, {TreeExprBuilder::MakeField(input), TreeExprBuilder::MakeLiteral(2)},
+          boolean());
+      return TreeExprBuilder::MakeCondition(node);
+    };
+
+    auto warm_condition = make_condition("less_than");
+    std::shared_ptr<Filter> filter;
+    ASSERT_OK(Filter::Make(schema, warm_condition, configuration, &filter));
+    ASSERT_FALSE(filter->GetBuiltFromCache());
+
+    ASSERT_OK(Filter::MakeUncached(schema, warm_condition, configuration, &filter));
+    EXPECT_FALSE(filter->GetBuiltFromCache());
+
+    std::shared_ptr<Filter> cached;
+    ASSERT_OK(Filter::TryMakeFromCache(schema, warm_condition, configuration, &cached));
+    ASSERT_NE(cached, nullptr);
+    EXPECT_TRUE(cached->GetBuiltFromCache());
+
+    auto cold_condition = make_condition("greater_than");
+    ASSERT_OK(Filter::MakeUncached(schema, cold_condition, configuration, &filter));
+    EXPECT_FALSE(filter->GetBuiltFromCache());
+    ASSERT_OK(Filter::TryMakeFromCache(schema, cold_condition, configuration, &cached));
+    EXPECT_EQ(cached, nullptr);
+
+    ASSERT_OK(Filter::Make(schema, cold_condition, configuration, &filter));
+    EXPECT_FALSE(filter->GetBuiltFromCache());
+    ASSERT_OK(Filter::TryMakeFromCache(schema, cold_condition, configuration, &cached));
+    ASSERT_NE(cached, nullptr);
+    EXPECT_TRUE(cached->GetBuiltFromCache());
+  }
 }
 
 TEST_F(TestFilter, TestFilterCache) {

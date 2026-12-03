@@ -102,6 +102,18 @@ class GANDIVA_EXPORT LLVMGenerator {
   const std::string& ir() { return engine_->ir(); }
 
  private:
+  friend class Filter;
+  friend class Projector;
+
+  /// Create a generator that compiles without reading or writing cached object code.
+  static Result<std::unique_ptr<LLVMGenerator>> MakeUncached(
+      const std::shared_ptr<Configuration>& config);
+
+  static Result<std::unique_ptr<LLVMGenerator>> MakeInternal(
+      const std::shared_ptr<Configuration>& config, bool cached,
+      std::optional<std::reference_wrapper<GandivaObjectCache>> object_cache,
+      bool use_simple_compiler);
+
   explicit LLVMGenerator(bool cached,
                          std::shared_ptr<FunctionRegistry> function_registry);
 

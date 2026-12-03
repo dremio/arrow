@@ -18,6 +18,7 @@
 #include "gandiva/filter.h"
 
 #include <memory>
+#include <optional>
 #include <utility>
 
 #include "gandiva/bitmap_accumulator.h"
@@ -41,50 +42,55 @@ Status Filter::Make(SchemaPtr schema, ConditionPtr condition,
                     std::shared_ptr<Configuration> configuration,
                     std::shared_ptr<Filter>* filter) {
   return MakeInternal(std::move(schema), std::move(condition), std::move(configuration),
-                      false, filter);
+                      CacheMode::kUseCache, filter);
+}
+
+Status Filter::MakeUncached(SchemaPtr schema, ConditionPtr condition,
+                            std::shared_ptr<Configuration> configuration,
+                            std::shared_ptr<Filter>* filter) {
+  return MakeInternal(std::move(schema), std::move(condition), std::move(configuration),
+                      CacheMode::kBypassCache, filter);
 }
 
 Status Filter::TryMakeFromCache(SchemaPtr schema, ConditionPtr condition,
                                 std::shared_ptr<Configuration> configuration,
                                 std::shared_ptr<Filter>* filter) {
   return MakeInternal(std::move(schema), std::move(condition), std::move(configuration),
-                      true, filter);
+                      CacheMode::kCacheOnly, filter);
 }
 
 Status Filter::MakeInternal(SchemaPtr schema, ConditionPtr condition,
-                            std::shared_ptr<Configuration> configuration, bool cache_only,
-                            std::shared_ptr<Filter>* filter) {
+                            std::shared_ptr<Configuration> configuration,
+                            CacheMode cache_mode, std::shared_ptr<Filter>* filter) {
   ARROW_RETURN_IF(schema == nullptr, Status::Invalid("Schema cannot be null"));
   ARROW_RETURN_IF(condition == nullptr, Status::Invalid("Condition cannot be null"));
   ARROW_RETURN_IF(configuration == nullptr,
                   Status::Invalid("Configuration cannot be null"));
 
-  std::shared_ptr<Cache<ExpressionCacheKey, std::shared_ptr<llvm::MemoryBuffer>>> cache =
-      LLVMGenerator::GetCache();
-
-  Condition conditionToKey = *(condition.get());
-
-  ExpressionCacheKey cache_key(schema, configuration, conditionToKey);
-
   bool is_cached = false;
-
   std::shared_ptr<llvm::MemoryBuffer> prev_cached_obj;
-  prev_cached_obj = cache->GetObjectCode(cache_key);
-  if (cache_only && prev_cached_obj == nullptr) {
-    filter->reset();
-    return Status::OK();
+  std::optional<GandivaObjectCache> obj_cache;
+  if (cache_mode != CacheMode::kBypassCache) {
+    auto cache = LLVMGenerator::GetCache();
+    Condition condition_to_key = *(condition.get());
+    ExpressionCacheKey cache_key(schema, configuration, condition_to_key);
+    prev_cached_obj = cache->GetObjectCode(cache_key);
+    if (cache_mode == CacheMode::kCacheOnly && prev_cached_obj == nullptr) {
+      filter->reset();
+      return Status::OK();
+    }
+    is_cached = prev_cached_obj != nullptr;
+    obj_cache.emplace(cache, std::move(cache_key));
   }
 
-  // Verify if previous filter obj code was cached
-  if (prev_cached_obj != nullptr) {
-    is_cached = true;
+  // Build LLVM generator, and generate code for the specified expression.
+  std::unique_ptr<LLVMGenerator> llvm_gen;
+  if (cache_mode != CacheMode::kBypassCache) {
+    ARROW_ASSIGN_OR_RAISE(llvm_gen,
+                          LLVMGenerator::Make(configuration, is_cached, *obj_cache));
+  } else {
+    ARROW_ASSIGN_OR_RAISE(llvm_gen, LLVMGenerator::MakeUncached(configuration));
   }
-
-  GandivaObjectCache obj_cache(cache, cache_key);
-
-  // Build LLVM generator, and generate code for the specified expression
-  ARROW_ASSIGN_OR_RAISE(auto llvm_gen,
-                        LLVMGenerator::Make(configuration, is_cached, obj_cache));
 
   if (!is_cached) {
     // Run the validation on the expression.
@@ -98,7 +104,9 @@ Status Filter::MakeInternal(SchemaPtr schema, ConditionPtr condition,
   // one. Reuses prev_cached_obj instead of letting SetLLVMObjectCache re-query the
   // shared cache, so this can never disagree with the is_cached snapshot that
   // decided whether Build() below still compiles fresh IR (see GH-601).
-  ARROW_RETURN_NOT_OK(llvm_gen->SetLLVMObjectCache(prev_cached_obj));
+  if (cache_mode != CacheMode::kBypassCache) {
+    ARROW_RETURN_NOT_OK(llvm_gen->SetLLVMObjectCache(prev_cached_obj));
+  }
 
   ARROW_RETURN_NOT_OK(llvm_gen->Build({condition}, SelectionVector::Mode::MODE_NONE));
 

@@ -103,6 +103,17 @@ class GANDIVA_EXPORT Engine {
   llvm::Constant* CreateGlobalStringPtr(const std::string& string);
 
  private:
+  friend class LLVMGenerator;
+
+  /// Create an engine that uses the same compiler without an object-cache callback.
+  static Result<std::unique_ptr<Engine>> MakeUncached(
+      const std::shared_ptr<Configuration>& config);
+
+  static Result<std::unique_ptr<Engine>> MakeInternal(
+      const std::shared_ptr<Configuration>& config, bool cached,
+      std::optional<std::reference_wrapper<GandivaObjectCache>> object_cache,
+      bool use_simple_compiler);
+
   Engine(const std::shared_ptr<Configuration>& conf,
          std::unique_ptr<llvm::orc::LLJIT> lljit,
          std::shared_ptr<llvm::TargetMachine> target_machine, bool cached);

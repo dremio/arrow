@@ -255,7 +255,8 @@ Status UseJITLinkIfEnabled(llvm::orc::LLJITBuilder& jit_builder) {
 Result<std::unique_ptr<llvm::orc::LLJIT>> BuildJIT(
     llvm::orc::JITTargetMachineBuilder jtmb,
     std::shared_ptr<llvm::TargetMachine> target_machine,
-    std::optional<std::reference_wrapper<GandivaObjectCache>> object_cache) {
+    std::optional<std::reference_wrapper<GandivaObjectCache>> object_cache,
+    bool use_simple_compiler) {
   auto data_layout = target_machine->createDataLayout();
 
   llvm::orc::LLJITBuilder jit_builder;
@@ -265,17 +266,14 @@ Result<std::unique_ptr<llvm::orc::LLJIT>> BuildJIT(
 #endif
 
   jit_builder.setJITTargetMachineBuilder(std::move(jtmb));
-  jit_builder.setDataLayout(std::make_optional(data_layout));
+  jit_builder.setDataLayout(std::move(data_layout));
 
-  if (object_cache.has_value()) {
+  if (object_cache.has_value() || use_simple_compiler) {
+    auto* cache = object_cache.has_value() ? &object_cache->get() : nullptr;
     jit_builder.setCompileFunctionCreator(
-        [tm = std::move(target_machine),
-         &object_cache](llvm::orc::JITTargetMachineBuilder JTMB)
+        [tm = std::move(target_machine), cache](llvm::orc::JITTargetMachineBuilder JTMB)
             -> llvm::Expected<std::unique_ptr<llvm::orc::IRCompileLayer::IRCompiler>> {
-          // after compilation, the object code will be stored into the given object
-          // cache
-          return std::make_unique<llvm::orc::SimpleCompiler>(*tm,
-                                                             &object_cache.value().get());
+          return std::make_unique<llvm::orc::SimpleCompiler>(*tm, cache);
         });
   }
 
@@ -407,6 +405,18 @@ llvm::Constant* Engine::CreateGlobalStringPtr(const std::string& string) {
 Result<std::unique_ptr<Engine>> Engine::Make(
     const std::shared_ptr<Configuration>& conf, bool cached,
     std::optional<std::reference_wrapper<GandivaObjectCache>> object_cache) {
+  return MakeInternal(conf, cached, object_cache, false);
+}
+
+Result<std::unique_ptr<Engine>> Engine::MakeUncached(
+    const std::shared_ptr<Configuration>& conf) {
+  return MakeInternal(conf, false, std::nullopt, true);
+}
+
+Result<std::unique_ptr<Engine>> Engine::MakeInternal(
+    const std::shared_ptr<Configuration>& conf, bool cached,
+    std::optional<std::reference_wrapper<GandivaObjectCache>> object_cache,
+    bool use_simple_compiler) {
   std::call_once(llvm_init_once_flag, InitOnce);
 
   // Create the target machine
@@ -419,8 +429,8 @@ Result<std::unique_ptr<Engine>> Engine::Make(
       std::shared_ptr<llvm::TargetMachine>(std::move(target_machine));
 
   // Build the LLJIT instance
-  ARROW_ASSIGN_OR_RAISE(auto jit,
-                        BuildJIT(std::move(jtmb), shared_target_machine, object_cache));
+  ARROW_ASSIGN_OR_RAISE(auto jit, BuildJIT(std::move(jtmb), shared_target_machine,
+                                           object_cache, use_simple_compiler));
 
   std::unique_ptr<Engine> engine{
       new Engine(conf, std::move(jit), std::move(shared_target_machine), cached)};

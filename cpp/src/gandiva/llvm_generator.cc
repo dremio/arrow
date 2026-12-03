@@ -49,11 +49,27 @@ LLVMGenerator::LLVMGenerator(bool cached,
 Result<std::unique_ptr<LLVMGenerator>> LLVMGenerator::Make(
     const std::shared_ptr<Configuration>& config, bool cached,
     std::optional<std::reference_wrapper<GandivaObjectCache>> object_cache) {
+  return MakeInternal(config, cached, object_cache, false);
+}
+
+Result<std::unique_ptr<LLVMGenerator>> LLVMGenerator::MakeUncached(
+    const std::shared_ptr<Configuration>& config) {
+  return MakeInternal(config, false, std::nullopt, true);
+}
+
+Result<std::unique_ptr<LLVMGenerator>> LLVMGenerator::MakeInternal(
+    const std::shared_ptr<Configuration>& config, bool cached,
+    std::optional<std::reference_wrapper<GandivaObjectCache>> object_cache,
+    bool use_simple_compiler) {
   std::unique_ptr<LLVMGenerator> llvm_generator(
       new LLVMGenerator(cached, config->function_registry()));
 
-  ARROW_ASSIGN_OR_RAISE(llvm_generator->engine_,
-                        Engine::Make(config, cached, object_cache));
+  if (use_simple_compiler) {
+    ARROW_ASSIGN_OR_RAISE(llvm_generator->engine_, Engine::MakeUncached(config));
+  } else {
+    ARROW_ASSIGN_OR_RAISE(llvm_generator->engine_,
+                          Engine::Make(config, cached, object_cache));
+  }
   return llvm_generator;
 }
 

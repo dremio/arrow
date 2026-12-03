@@ -68,6 +68,11 @@ class GANDIVA_EXPORT Filter {
                      std::shared_ptr<Configuration> config,
                      std::shared_ptr<Filter>* filter);
 
+  /// Build a filter without reading from or writing to the compiled object cache.
+  static Status MakeUncached(SchemaPtr schema, ConditionPtr condition,
+                             std::shared_ptr<Configuration> configuration,
+                             std::shared_ptr<Filter>* filter);
+
   /// Build only from cached object code. A miss returns OK and a null filter.
   static Status TryMakeFromCache(SchemaPtr schema, ConditionPtr condition,
                                  std::shared_ptr<Configuration> configuration,
@@ -88,9 +93,11 @@ class GANDIVA_EXPORT Filter {
   bool GetBuiltFromCache();
 
  private:
+  enum class CacheMode { kUseCache, kCacheOnly, kBypassCache };
+
   static Status MakeInternal(SchemaPtr schema, ConditionPtr condition,
                              std::shared_ptr<Configuration> configuration,
-                             bool cache_only, std::shared_ptr<Filter>* filter);
+                             CacheMode cache_mode, std::shared_ptr<Filter>* filter);
 
   std::unique_ptr<LLVMGenerator> llvm_generator_;
   SchemaPtr schema_;

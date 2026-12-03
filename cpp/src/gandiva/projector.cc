@@ -18,6 +18,7 @@
 #include "gandiva/projector.h"
 
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -57,7 +58,15 @@ Status Projector::Make(SchemaPtr schema, const ExpressionVector& exprs,
                        std::shared_ptr<Configuration> configuration,
                        std::shared_ptr<Projector>* projector) {
   return MakeInternal(std::move(schema), exprs, selection_vector_mode,
-                      std::move(configuration), false, projector);
+                      std::move(configuration), CacheMode::kUseCache, projector);
+}
+
+Status Projector::MakeUncached(SchemaPtr schema, const ExpressionVector& exprs,
+                               SelectionVector::Mode selection_vector_mode,
+                               std::shared_ptr<Configuration> configuration,
+                               std::shared_ptr<Projector>* projector) {
+  return MakeInternal(std::move(schema), exprs, selection_vector_mode,
+                      std::move(configuration), CacheMode::kBypassCache, projector);
 }
 
 Status Projector::TryMakeFromCache(SchemaPtr schema, const ExpressionVector& exprs,
@@ -65,43 +74,42 @@ Status Projector::TryMakeFromCache(SchemaPtr schema, const ExpressionVector& exp
                                    std::shared_ptr<Configuration> configuration,
                                    std::shared_ptr<Projector>* projector) {
   return MakeInternal(std::move(schema), exprs, selection_vector_mode,
-                      std::move(configuration), true, projector);
+                      std::move(configuration), CacheMode::kCacheOnly, projector);
 }
 
 Status Projector::MakeInternal(SchemaPtr schema, const ExpressionVector& exprs,
                                SelectionVector::Mode selection_vector_mode,
                                std::shared_ptr<Configuration> configuration,
-                               bool cache_only, std::shared_ptr<Projector>* projector) {
+                               CacheMode cache_mode,
+                               std::shared_ptr<Projector>* projector) {
   ARROW_RETURN_IF(schema == nullptr, Status::Invalid("Schema cannot be null"));
   ARROW_RETURN_IF(exprs.empty(), Status::Invalid("Expressions cannot be empty"));
   ARROW_RETURN_IF(configuration == nullptr,
                   Status::Invalid("Configuration cannot be null"));
 
-  // see if equivalent projector was already built
-  std::shared_ptr<Cache<ExpressionCacheKey, std::shared_ptr<llvm::MemoryBuffer>>> cache =
-      LLVMGenerator::GetCache();
-
-  ExpressionCacheKey cache_key(schema, configuration, exprs, selection_vector_mode);
-
   bool is_cached = false;
-
   std::shared_ptr<llvm::MemoryBuffer> prev_cached_obj;
-  prev_cached_obj = cache->GetObjectCode(cache_key);
-  if (cache_only && prev_cached_obj == nullptr) {
-    projector->reset();
-    return Status::OK();
+  std::optional<GandivaObjectCache> obj_cache;
+  if (cache_mode != CacheMode::kBypassCache) {
+    auto cache = LLVMGenerator::GetCache();
+    ExpressionCacheKey cache_key(schema, configuration, exprs, selection_vector_mode);
+    prev_cached_obj = cache->GetObjectCode(cache_key);
+    if (cache_mode == CacheMode::kCacheOnly && prev_cached_obj == nullptr) {
+      projector->reset();
+      return Status::OK();
+    }
+    is_cached = prev_cached_obj != nullptr;
+    obj_cache.emplace(cache, std::move(cache_key));
   }
 
-  // Verify if previous projector obj code was cached
-  if (prev_cached_obj != nullptr) {
-    is_cached = true;
+  // Build LLVM generator, and generate code for the specified expressions.
+  std::unique_ptr<LLVMGenerator> llvm_gen;
+  if (cache_mode != CacheMode::kBypassCache) {
+    ARROW_ASSIGN_OR_RAISE(llvm_gen,
+                          LLVMGenerator::Make(configuration, is_cached, *obj_cache));
+  } else {
+    ARROW_ASSIGN_OR_RAISE(llvm_gen, LLVMGenerator::MakeUncached(configuration));
   }
-
-  GandivaObjectCache obj_cache(cache, cache_key);
-
-  // Build LLVM generator, and generate code for the specified expressions
-  ARROW_ASSIGN_OR_RAISE(auto llvm_gen,
-                        LLVMGenerator::Make(configuration, is_cached, obj_cache));
 
   // Run the validation on the expressions.
   // Return if any of the expression is invalid since
@@ -118,7 +126,9 @@ Status Projector::MakeInternal(SchemaPtr schema, const ExpressionVector& exprs,
   // one. Reuses prev_cached_obj instead of letting SetLLVMObjectCache re-query the
   // shared cache, so this can never disagree with the is_cached snapshot that
   // decided whether Build() below still compiles fresh IR (see GH-601).
-  ARROW_RETURN_NOT_OK(llvm_gen->SetLLVMObjectCache(prev_cached_obj));
+  if (cache_mode != CacheMode::kBypassCache) {
+    ARROW_RETURN_NOT_OK(llvm_gen->SetLLVMObjectCache(prev_cached_obj));
+  }
 
   ARROW_RETURN_NOT_OK(llvm_gen->Build(exprs, selection_vector_mode));
 
