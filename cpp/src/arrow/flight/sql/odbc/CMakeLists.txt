@@ -209,8 +209,21 @@ if(ARROW_FLIGHT_SQL_ODBC_INSTALLER)
       set(CPACK_PACKAGE_INSTALL_DIRECTORY "${CPACK_PACKAGE_NAME}")
       set(CPACK_GENERATOR RPM)
       set(CPACK_RPM_FILE_NAME "${ODBC_UNIX_FILE_NAME}.rpm")
-      set(CPACK_RPM_POST_INSTALL_SCRIPT_FILE
-          "${CMAKE_CURRENT_SOURCE_DIR}/install/linux/postinst")
+      # Embed the registration scripts shared with macOS into the post-install scriptlet
+      # so they do not have to be installed as package files.
+      set(ODBC_INSTALL_SCRIPT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/install/unix")
+      set_property(DIRECTORY
+                   APPEND
+                   PROPERTY CMAKE_CONFIGURE_DEPENDS
+                            "${ODBC_INSTALL_SCRIPT_DIR}/install_odbc.sh"
+                            "${ODBC_INSTALL_SCRIPT_DIR}/install_odbc_ini.sh")
+      file(READ "${ODBC_INSTALL_SCRIPT_DIR}/install_odbc.sh" INSTALL_ODBC_SCRIPT)
+      file(READ "${ODBC_INSTALL_SCRIPT_DIR}/install_odbc_ini.sh" INSTALL_ODBC_INI_SCRIPT)
+      configure_file("${CMAKE_CURRENT_SOURCE_DIR}/install/linux/postinst.in"
+                     "${CMAKE_CURRENT_BINARY_DIR}/postinst" @ONLY)
+      set(CPACK_RPM_POST_INSTALL_SCRIPT_FILE "${CMAKE_CURRENT_BINARY_DIR}/postinst")
+      set(CPACK_RPM_POST_UNINSTALL_SCRIPT_FILE
+          "${CMAKE_CURRENT_SOURCE_DIR}/install/linux/postrm")
       # The ODBC library bundles its dependencies, only the system
       # libraries are needed. Declare them explicitly because automatic
       # dependency detection is disabled.
@@ -229,27 +242,29 @@ if(ARROW_FLIGHT_SQL_ODBC_INSTALLER)
             DESTINATION "${ODBC_INSTALL_DIR}"
             COMPONENT ArrowFlightSQLODBC)
 
-    # Install temporary driver registration scripts, they will be removed after driver registration is complete
-    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/install/unix/install_odbc.sh"
-            DESTINATION "${ODBC_INSTALL_DIR}"
-            COMPONENT ArrowFlightSQLODBC
-            PERMISSIONS OWNER_EXECUTE
-                        OWNER_WRITE
-                        OWNER_READ
-                        GROUP_EXECUTE
-                        GROUP_READ
-                        WORLD_EXECUTE
-                        WORLD_READ)
-    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/install/unix/install_odbc_ini.sh"
-            DESTINATION "${ODBC_INSTALL_DIR}"
-            COMPONENT ArrowFlightSQLODBC
-            PERMISSIONS OWNER_EXECUTE
-                        OWNER_WRITE
-                        OWNER_READ
-                        GROUP_EXECUTE
-                        GROUP_READ
-                        WORLD_EXECUTE
-                        WORLD_READ)
+    if(APPLE)
+      # Install temporary driver registration scripts, they will be removed after driver registration is complete
+      install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/install/unix/install_odbc.sh"
+              DESTINATION "${ODBC_INSTALL_DIR}"
+              COMPONENT ArrowFlightSQLODBC
+              PERMISSIONS OWNER_EXECUTE
+                          OWNER_WRITE
+                          OWNER_READ
+                          GROUP_EXECUTE
+                          GROUP_READ
+                          WORLD_EXECUTE
+                          WORLD_READ)
+      install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/install/unix/install_odbc_ini.sh"
+              DESTINATION "${ODBC_INSTALL_DIR}"
+              COMPONENT ArrowFlightSQLODBC
+              PERMISSIONS OWNER_EXECUTE
+                          OWNER_WRITE
+                          OWNER_READ
+                          GROUP_EXECUTE
+                          GROUP_READ
+                          WORLD_EXECUTE
+                          WORLD_READ)
+    endif()
   endif()
 
   # Install documentation files

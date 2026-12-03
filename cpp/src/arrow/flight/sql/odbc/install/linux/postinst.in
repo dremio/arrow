@@ -17,17 +17,27 @@
 # specific language governing permissions and limitations
 # under the License.
 
+# This file is a template. CMake generates the RPM post-install scriptlet from it
+# and embeds install/unix/install_odbc.sh and install/unix/install_odbc_ini.sh at
+# the @...@ placeholders below.
+
 set -euo pipefail
 
 lib_dir="/usr/lib64/arrow-odbc/lib"
 
-# Use temporary driver registration script to register ODBC driver in system DSN
-odbc_install_script="${lib_dir}/install_odbc.sh"
-"${odbc_install_script}" "${lib_dir}/libarrow_flight_sql_odbc.so"
+work_dir="$(mktemp -d)"
+trap 'rm -rf "${work_dir}"' EXIT
 
-# Use temporary DSN registration script to register sample system DSN
-dsn_install_script="${lib_dir}/install_odbc_ini.sh"
-"${dsn_install_script}" /etc/odbc.ini
+cat > "${work_dir}/install_odbc.sh" <<'ARROW_ODBC_INSTALL_ODBC_SCRIPT'
+@INSTALL_ODBC_SCRIPT@
+ARROW_ODBC_INSTALL_ODBC_SCRIPT
 
-# Clean up temporary scripts
-rm -f "${odbc_install_script}" "${dsn_install_script}"
+cat > "${work_dir}/install_odbc_ini.sh" <<'ARROW_ODBC_INSTALL_ODBC_INI_SCRIPT'
+@INSTALL_ODBC_INI_SCRIPT@
+ARROW_ODBC_INSTALL_ODBC_INI_SCRIPT
+
+# Register the ODBC driver in the system odbcinst.ini
+bash "${work_dir}/install_odbc.sh" "${lib_dir}/libarrow_flight_sql_odbc.so"
+
+# Register the sample system DSN
+bash "${work_dir}/install_odbc_ini.sh" /etc/odbc.ini
