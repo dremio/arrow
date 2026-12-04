@@ -49,7 +49,8 @@ RowGroupWriter::RowGroupWriter(std::unique_ptr<Contents> contents)
     : contents_(std::move(contents)) {}
 
 void RowGroupWriter::Close() {
-  if (contents_) {
+  if (!closed_ && contents_) {
+    closed_ = true;
     contents_->Close();
   }
 }
@@ -72,6 +73,19 @@ int64_t RowGroupWriter::total_compressed_bytes_written() const {
 
 RowGroupWriter::BufferedStats RowGroupWriter::estimated_buffered_stats() const {
   return contents_->EstimatedBufferedStats();
+}
+
+int64_t RowGroupWriter::estimated_buffered_size_for_target() const {
+  if (closed_) {
+    return 0;
+  }
+  int64_t bytes = 0;
+  for (int i = 0; i < num_columns(); ++i) {
+    const auto* column = contents_->column(i);
+    bytes += column->total_compressed_bytes_written() + column->total_compressed_bytes() +
+             column->BufferedValueBytesForTarget();
+  }
+  return bytes;
 }
 
 bool RowGroupWriter::buffered() const { return contents_->buffered(); }

@@ -88,6 +88,7 @@ class PARQUET_EXPORT RowGroupWriter {
   /// has not been called yet.
   int current_column();
   void Close();
+  bool closed() const { return closed_; }
 
   int num_columns() const;
 
@@ -115,6 +116,15 @@ class PARQUET_EXPORT RowGroupWriter {
   /// written to pages.
   BufferedStats estimated_buffered_stats() const;
 
+  /// \brief Estimate used by the buffered record-batch writer's row-group byte target.
+  ///
+  /// Counts compressed pages (including their headers or an estimated header size)
+  /// and the current page's values. Dictionary-encoded values in the current page
+  /// count at their PLAIN size. Other encodings use the encoder's size estimate.
+  /// Pending dictionary pages and unencoded definition/repetition levels are excluded.
+  /// Valid for buffered row groups. Returns zero after Close().
+  int64_t estimated_buffered_size_for_target() const;
+
   /// Returns whether the current RowGroupWriter is in the buffered mode and is created
   /// by calling ParquetFileWriter::AppendBufferedRowGroup.
   bool buffered() const;
@@ -122,6 +132,7 @@ class PARQUET_EXPORT RowGroupWriter {
  private:
   // Holds a pointer to an instance of Contents implementation
   std::unique_ptr<Contents> contents_;
+  bool closed_ = false;
 };
 
 PARQUET_EXPORT
