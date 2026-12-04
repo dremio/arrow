@@ -237,6 +237,11 @@ if(ARROW_FLIGHT_SQL_ODBC_INSTALLER)
       set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
       set(ODBC_INSTALL_DIR "lib64/arrow-odbc/lib")
       set(ODBC_DOC_INSTALL_DIR "lib64/arrow-odbc/doc")
+      set(CPACK_RPM_PACKAGE_LICENSE "Apache-2.0")
+      # Mark the license files so rpm reports them with `rpm -qL` and always installs them.
+      set(CPACK_RPM_USER_FILELIST
+          "%license ${CPACK_PACKAGING_INSTALL_PREFIX}/${ODBC_DOC_INSTALL_DIR}/LICENSE.txt"
+          "%license ${CPACK_PACKAGING_INSTALL_PREFIX}/${ODBC_DOC_INSTALL_DIR}/NOTICE.txt")
     endif()
 
     # Install ODBC
