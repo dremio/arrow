@@ -224,11 +224,13 @@ if(ARROW_FLIGHT_SQL_ODBC_INSTALLER)
       set(CPACK_RPM_POST_INSTALL_SCRIPT_FILE "${CMAKE_CURRENT_BINARY_DIR}/postinst")
       set(CPACK_RPM_POST_UNINSTALL_SCRIPT_FILE
           "${CMAKE_CURRENT_SOURCE_DIR}/install/linux/postrm")
-      # The ODBC library bundles its dependencies, only the system
-      # libraries are needed. Declare them explicitly because automatic
-      # dependency detection is disabled.
-      set(CPACK_RPM_PACKAGE_AUTOREQPROV "no")
-      set(CPACK_RPM_PACKAGE_REQUIRES "openssl-libs, unixODBC")
+      # Enable automatic shared libraries dependency detection
+      set(CPACK_RPM_PACKAGE_AUTOREQ "yes")
+
+      # Enable automatic provided libraries detection.
+      set(CPACK_RPM_PACKAGE_AUTOPROV "yes")
+      # unixODBC is needed to run install script
+      set(CPACK_RPM_PACKAGE_REQUIRES "unixODBC")
       set(CPACK_COMPONENTS_ALL_IN_ONE_PACKAGE 1)
       set(CPACK_RPM_COMPONENT_INSTALL ON)
 
