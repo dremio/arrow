@@ -237,6 +237,8 @@ if(ARROW_FLIGHT_SQL_ODBC_INSTALLER)
       set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
       set(ODBC_INSTALL_DIR "lib64/arrow-odbc/lib")
       set(ODBC_DOC_INSTALL_DIR "lib64/arrow-odbc/doc")
+      # Enable full RELRO.
+      target_link_options(arrow_flight_sql_odbc_shared PRIVATE "LINKER:-z,relro,-z,now")
       # Strip the symbol table from the installed driver. The exported ODBC entry
       # points stay in the dynamic symbol table.
       set(CPACK_STRIP_FILES ON)

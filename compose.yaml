@@ -584,6 +584,10 @@ services:
       # this option.
       ARROW_CMAKE_ARGS: -DARROW_OPENSSL_USE_SHARED=ON
       ARROW_CSV: "OFF"
+      # Hardening for the shipped driver: stack protector and checked glibc calls.
+      # Arrow adds this to CMAKE_C_FLAGS and CMAKE_CXX_FLAGS (cpp/CMakeLists.txt), which
+      # the bundled dependencies are built with as well.
+      ARROW_CXXFLAGS: "-fstack-protector-strong -D_FORTIFY_SOURCE=2"
       ARROW_DATASET: "OFF"
       ARROW_DEPENDENCY_SOURCE: BUNDLED
       ARROW_DEPENDENCY_USE_SHARED: "OFF"
