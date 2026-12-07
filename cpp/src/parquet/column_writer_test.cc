@@ -1002,14 +1002,14 @@ TYPED_TEST(TestPrimitiveWriter, DictionaryBenefitCheckAtPageSizeLimit) {
   }
 }
 
-// The dictionary size limit can switch to PLAIN while data page 1 is still open. That
-// fallback seals data page 1 with its dictionary, and the benefit check never runs.
+// The dictionary size limit can switch to PLAIN while the first data page is still open.
+// That fallback seals the page with its dictionary, and the benefit check never runs.
 TYPED_TEST(TestPrimitiveWriter, DictionaryBenefitCheckAfterSizeLimitFallback) {
   if (this->type_num() == Type::BOOLEAN) {
     GTEST_SKIP() << "BOOLEAN is never dictionary-encoded";
   }
-  // One page could hold every row, so only the size limit can end data page 1. It is
-  // reached after the first write batch (1,024 values).
+  // One page could hold every row, so only the size limit can end the first data page.
+  // It is reached after the first write batch (1,024 values).
   for (bool benefit_check : {false, true}) {
     this->GenerateData(kBenefitCheckRows);
     ASSERT_EQ(ExpectedPages(Encoding::RLE_DICTIONARY, 1, 1),
@@ -1040,8 +1040,7 @@ TYPED_TEST(TestPrimitiveWriter, DictionaryBenefitCheckWithNulls) {
 }
 
 // A first page with only nulls has no PLAIN bytes, so the dictionary cannot be smaller
-// and the later pages are PLAIN, even when they repeat. Parquet Java makes the same
-// decision.
+// and the later pages are PLAIN, even when they repeat.
 TYPED_TEST(TestPrimitiveWriter, DictionaryBenefitCheckAllNullFirstPage) {
   if (this->type_num() == Type::BOOLEAN) {
     GTEST_SKIP() << "BOOLEAN is never dictionary-encoded";
