@@ -1670,8 +1670,22 @@ class TypedColumnWriterImpl : public ColumnWriterImpl,
   // which case we call back to the dense write path)
   std::shared_ptr<::arrow::Array> preserved_dictionary_;
 
+  // True while data page 1 of this column chunk is open and the dictionary benefit
+  // check is enabled. When data page 1 closes, the check runs once and this becomes
+  // false. A fallback to PLAIN, or a DictionaryArray written directly, also sets it
+  // to false. It is never set back to true; the next row group uses a new writer.
   bool check_dictionary_benefit_;
+
+  // Size in bytes of data page 1's non-null values in PLAIN encoding, before
+  // compression, accumulated while they are written. When data page 1 closes, it is
+  // compared with the dictionary plus that page's indices. On overflow it saturates
+  // at INT64_MAX, which keeps the dictionary.
   int64_t first_page_plain_size_ = 0;
+
+  // Set when data page 1 shows no dictionary benefit. CheckDictionarySizeLimit()
+  // applies the fallback, so encoders are only switched where that is safe (the
+  // direct DictionaryArray path never calls it).
+  bool fallback_pending_ = false;
 
   int64_t WriteLevels(int64_t num_levels, const int16_t* def_levels,
                       const int16_t* rep_levels) {
@@ -1832,6 +1846,8 @@ class TypedColumnWriterImpl : public ColumnWriterImpl,
     int64_t payload_bytes = 0;
     if constexpr (std::is_same_v<T, ByteArray>) {
       if (page_size_statistics_ != nullptr || check_dictionary_benefit_) {
+        // Every encoder, the dictionary encoder included, counts the raw bytes of each
+        // value it receives (repeated values too), so this is the PLAIN payload.
         payload_bytes = current_encoder_->ReportUnencodedDataBytes();
         if (page_size_statistics_ != nullptr) {
           page_size_statistics_->IncrementUnencodedByteArrayDataBytes(payload_bytes);
@@ -1873,12 +1889,11 @@ class TypedColumnWriterImpl : public ColumnWriterImpl,
       const int64_t encoded_size = AddDataPage();
       if (check_dictionary_benefit_) {
         check_dictionary_benefit_ = false;
-        // Preserve the first page. Only later pages use the fallback encoder.
-        if (encoded_size >= first_page_plain_size_ ||
-            current_dict_encoder_->dict_encoded_size() >=
-                first_page_plain_size_ - encoded_size) {
-          FallbackToPlainEncoding();
-        }
+        // dictionary + indices >= PLAIN, without overflow: all sizes are non-negative.
+        // Data page 1 keeps its dictionary encoding; CheckDictionarySizeLimit()
+        // switches the following pages to PLAIN.
+        fallback_pending_ = current_dict_encoder_->dict_encoded_size() >=
+                            first_page_plain_size_ - encoded_size;
       }
     }
   }
@@ -1904,7 +1919,8 @@ class TypedColumnWriterImpl : public ColumnWriterImpl,
   // The encoding is switched to PLAIN
   //
   // Only one Dictionary Page is written.
-  // Fallback to PLAIN if dictionary page limit is reached.
+  // Fallback to PLAIN if dictionary page limit is reached, or if data page 1 showed
+  // no dictionary benefit.
   void CheckDictionarySizeLimit() {
     if (!has_dictionary_ || fallback_) {
       // Either not using dictionary encoding, or we have already fallen back
@@ -1912,8 +1928,8 @@ class TypedColumnWriterImpl : public ColumnWriterImpl,
       return;
     }
 
-    if (current_dict_encoder_->dict_encoded_size() >=
-        properties_->dictionary_pagesize_limit()) {
+    if (fallback_pending_ || current_dict_encoder_->dict_encoded_size() >=
+                                 properties_->dictionary_pagesize_limit()) {
       FallbackToPlainEncoding();
     }
   }
@@ -2019,7 +2035,9 @@ Status TypedColumnWriterImpl<ParquetType>::WriteArrowDictionary(
     return WriteDense();
   }
 
-  // Preloaded dictionaries may include entries outside the first page.
+  // Direct path: the writer reuses the caller's whole dictionary, which may contain
+  // entries that data page 1 never uses, so the first-page comparison would be
+  // unfair. (The dense path above builds its own dictionary, so it keeps the check.)
   check_dictionary_benefit_ = false;
   auto dict_encoder = dynamic_cast<DictEncoder<ParquetType>*>(current_encoder_.get());
   const auto& data = checked_cast<const ::arrow::DictionaryArray&>(array);

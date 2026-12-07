@@ -301,14 +301,15 @@ class TestPrimitiveWriter : public PrimitiveTypedTest<TestType> {
       bool benefit_check, int64_t num_levels, const std::vector<int16_t>& def_levels = {},
       ParquetVersion::type version = ParquetVersion::PARQUET_2_6,
       ParquetDataPageVersion data_page_version = ParquetDataPageVersion::V1,
-      int64_t page_size = kDefaultDataPageSize, int64_t max_rows_per_page = 1000) {
+      int64_t page_size = kDefaultDataPageSize, int64_t max_rows_per_page = 1000,
+      int64_t dictionary_pagesize_limit = int64_t{1} << 30) {
     ColumnProperties column_properties;
     column_properties.set_dictionary_enabled(true);
     column_properties.set_encoding(version == ParquetVersion::PARQUET_1_0
                                        ? Encoding::PLAIN_DICTIONARY
                                        : Encoding::RLE_DICTIONARY);
     enable_dictionary_benefit_check_ = benefit_check;
-    dictionary_pagesize_limit_ = int64_t{1} << 30;
+    dictionary_pagesize_limit_ = dictionary_pagesize_limit;
     auto writer =
         this->BuildWriter(num_levels, column_properties, version, data_page_version,
                           /*enable_checksum=*/false, page_size, max_rows_per_page);
@@ -998,6 +999,26 @@ TYPED_TEST(TestPrimitiveWriter, DictionaryBenefitCheckAtPageSizeLimit) {
   ASSERT_EQ(Encoding::RLE_DICTIONARY, pages[0]);
   for (size_t i = 1; i < pages.size(); i++) {
     ASSERT_EQ(Encoding::PLAIN, pages[i]) << "page " << i;
+  }
+}
+
+// The dictionary size limit can switch to PLAIN while data page 1 is still open. That
+// fallback seals data page 1 with its dictionary, and the benefit check never runs.
+TYPED_TEST(TestPrimitiveWriter, DictionaryBenefitCheckAfterSizeLimitFallback) {
+  if (this->type_num() == Type::BOOLEAN) {
+    GTEST_SKIP() << "BOOLEAN is never dictionary-encoded";
+  }
+  // One page could hold every row, so only the size limit can end data page 1. It is
+  // reached after the first write batch (1,024 values).
+  for (bool benefit_check : {false, true}) {
+    this->GenerateData(kBenefitCheckRows);
+    ASSERT_EQ(ExpectedPages(Encoding::RLE_DICTIONARY, 1, 1),
+              this->WriteDictionaryPages(benefit_check, kBenefitCheckRows, {},
+                                         ParquetVersion::PARQUET_2_6,
+                                         ParquetDataPageVersion::V1, kDefaultDataPageSize,
+                                         /*max_rows_per_page=*/kBenefitCheckRows,
+                                         /*dictionary_pagesize_limit=*/64))
+        << "benefit_check=" << benefit_check;
   }
 }
 
