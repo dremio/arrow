@@ -567,10 +567,15 @@ jobs:
             -v "$(pwd)":/rpm:ro \
             almalinux:${{ matrix.almalinux }} \
             bash -euxo pipefail -c '
+              driver="Apache Arrow Flight SQL ODBC Driver"
+              # read the package name from RPM
+              pkg="$(rpm -qp --qf "%{NAME}" /rpm/ArrowFlightSQLODBC-*.rpm)"
+
               dnf install -y unixODBC /rpm/ArrowFlightSQLODBC-*.rpm
 
               lib=/usr/lib64/arrow-odbc/lib/libarrow_flight_sql_odbc.so
-              odbcinst -q -d -n "Apache Arrow Flight SQL ODBC Driver"
+              odbcinst -q -d -n "${driver}"
+              grep -q "^\[Apache Arrow Flight SQL ODBC DSN\]" /etc/odbc.ini
 
               # The driver must resolve all of its dependencies
               ldd "${lib}"
@@ -587,6 +592,21 @@ jobs:
                 echo "${unexpected}"
                 exit 1
               fi
+
+              # Reinstalling keeps the driver registered and the user DSNs
+              printf "\n[user_dsn]\nDriver=%s\n" "${driver}" >> /etc/odbc.ini
+              rpm -U --replacepkgs /rpm/ArrowFlightSQLODBC-*.rpm
+              odbcinst -q -d -n "${driver}"
+              grep -q "^\[user_dsn\]" /etc/odbc.ini
+
+              # Removing deregisters the driver and the files but keeps the DSNs
+              rpm -e "${pkg}"
+              if odbcinst -q -d -n "${driver}"; then
+                echo "Driver is still registered after removal"
+                exit 1
+              fi
+              grep -q "^\[user_dsn\]" /etc/odbc.ini
+              test ! -e /usr/lib64/arrow-odbc
             '
 
   odbc-macos:
