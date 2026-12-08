@@ -304,8 +304,9 @@ gdv_float64 bround_float64(gdv_float64 num) {
   return num - diff_num;
 }
 
-// limit for abs(number * 10^scale_multiplier), computed in double - works for float32 and float64 versions.
-// at or above 2^52 double (scaled) has no fractional part, so there is nothing to round
+// limit for abs(number * 10^scale_multiplier), computed in double - works for float32 and
+// float64 versions. at or above 2^52 double (scaled) has no fractional part, so there is
+// nothing to round
 static const gdv_float64 kMaxRoundableScaledValue = static_cast<gdv_float64>(1LL << 52);
 // rounds the number to the given scale
 // every ordered comparison with NaN is false: <, <=, >, >= and ==

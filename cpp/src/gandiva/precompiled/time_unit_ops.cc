@@ -34,11 +34,11 @@ extern "C" {
 #define EXTRACT_TIME64(SUFFIX, UNITS_PER_SECOND)          \
   FORCE_INLINE                                            \
   gdv_int64 extractHour_time64##SUFFIX(gdv_time64 in) {   \
-    return in / ((UNITS_PER_SECOND)*3600LL);              \
+    return in / ((UNITS_PER_SECOND) * 3600LL);            \
   }                                                       \
   FORCE_INLINE                                            \
   gdv_int64 extractMinute_time64##SUFFIX(gdv_time64 in) { \
-    return (in / ((UNITS_PER_SECOND)*60LL)) % 60;         \
+    return (in / ((UNITS_PER_SECOND) * 60LL)) % 60;       \
   }                                                       \
   FORCE_INLINE                                            \
   gdv_int64 extractSecond_time64##SUFFIX(gdv_time64 in) { \
