@@ -68,7 +68,7 @@ class GANDIVA_EXPORT LLVMGenerator {
   /// when the function's params include a non-millisecond timestamp argument.
   /// Returns an error if params contain mixed timestamp TimeUnits.
   static Result<std::string> ResolveTimestampPcName(const std::string& pc_name,
-                                                     const DataTypeVector& params);
+                                                    const DataTypeVector& params);
 
   /// \brief Resolve the precompiled function name, remapping to a TimeIR variant
   /// when the function's params include a time64[ns] argument.

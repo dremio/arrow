@@ -260,6 +260,7 @@ repos:
           ?^cpp/cmake_modules/FindPythonLibsNew\.cmake$|
           ?^cpp/cmake_modules/UseCython\.cmake$|
           ?^cpp/src/arrow/util/.*\.h\.cmake$|
+          ?^ci/vcpkg/overlay/|
           )
   - repo: https://github.com/sphinx-contrib/sphinx-lint
     rev: v0.9.1
