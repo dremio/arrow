@@ -15,15 +15,20 @@
 # specific language governing permissions and limitations
 # under the License.
 
+# Docker file used to build ODBC RPM installer for Linux release
+
 ARG arch=amd64
 ARG base=almalinux:9
 FROM --platform=linux/${arch} ${base}
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-# Build on the oldest supported release (AlmaLinux 9) so the resulting binary
-# also runs on newer releases. Only OpenSSL, unixODBC and the C/C++ runtime are
-# expected from the system, all other dependencies are bundled.
+# Build on the AlmaLinux 9 so the resulting binary
+# also runs on newer releases such as AlmaLinux 10. 
+
+# For installed ODBC library to work, only OpenSSL, zlib, 
+# unixODBC and the C/C++ runtime (glibc, libstdc++, libgcc_s) are
+# expected from user machine, all other dependencies are bundled.
 ARG gcc_toolset=12
 
 RUN dnf install -y epel-release && \
@@ -49,7 +54,7 @@ RUN dnf install -y epel-release && \
         zlib-devel && \
     dnf clean all
 
-# Equivalent of `scl enable gcc-toolset-N`, which needs a login shell.
+# Add GCC Toolset binaries and libraries to the runtime search paths.
 ENV PATH=/opt/rh/gcc-toolset-${gcc_toolset}/root/usr/bin:${PATH} \
     LD_LIBRARY_PATH=/opt/rh/gcc-toolset-${gcc_toolset}/root/usr/lib64:/opt/rh/gcc-toolset-${gcc_toolset}/root/usr/lib:${LD_LIBRARY_PATH:-}
 

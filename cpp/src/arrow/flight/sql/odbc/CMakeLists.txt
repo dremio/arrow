@@ -204,13 +204,13 @@ if(ARROW_FLIGHT_SQL_ODBC_INSTALLER)
       set(ODBC_DOC_INSTALL_DIR "arrow-odbc/doc")
     else()
       # Linux
-      # Assume Linux only support RPM. Add new variable `ODBC_PACKAGE_FORMAT` to differentiate if we
-      # want to support DEB
+      # Only RPM is supported. If DEB support is needed, add new variable `ODBC_PACKAGE_FORMAT`
+      # to differentiate installer format on Linux.
       set(CPACK_PACKAGE_INSTALL_DIRECTORY "${CPACK_PACKAGE_NAME}")
       set(CPACK_GENERATOR RPM)
       set(CPACK_RPM_FILE_NAME "${ODBC_UNIX_FILE_NAME}.rpm")
-      # Embed the registration scripts shared with macOS into the post-install scriptlet
-      # so they do not have to be installed as package files.
+
+      # Set up install and uninstall scripts
       set(ODBC_INSTALL_SCRIPT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/install/unix")
       set_property(DIRECTORY
                    APPEND
@@ -224,12 +224,12 @@ if(ARROW_FLIGHT_SQL_ODBC_INSTALLER)
       set(CPACK_RPM_POST_INSTALL_SCRIPT_FILE "${CMAKE_CURRENT_BINARY_DIR}/postinst")
       set(CPACK_RPM_POST_UNINSTALL_SCRIPT_FILE
           "${CMAKE_CURRENT_SOURCE_DIR}/install/linux/postrm")
+
       # Enable automatic shared libraries dependency detection
       set(CPACK_RPM_PACKAGE_AUTOREQ "yes")
-
       # Enable automatic provided libraries detection.
       set(CPACK_RPM_PACKAGE_AUTOPROV "yes")
-      # unixODBC is needed to run install script
+      # unixODBC is required to run install script
       set(CPACK_RPM_PACKAGE_REQUIRES "unixODBC")
       set(CPACK_COMPONENTS_ALL_IN_ONE_PACKAGE 1)
       set(CPACK_RPM_COMPONENT_INSTALL ON)
@@ -237,19 +237,19 @@ if(ARROW_FLIGHT_SQL_ODBC_INSTALLER)
       set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
       set(ODBC_INSTALL_DIR "lib64/arrow-odbc/lib")
       set(ODBC_DOC_INSTALL_DIR "lib64/arrow-odbc/doc")
-      # Enable full RELRO.
+
+      # Enable full RELRO
       target_link_options(arrow_flight_sql_odbc_shared PRIVATE "LINKER:-z,relro,-z,now")
-      # Strip the symbol table from the installed driver. The exported ODBC entry
-      # points stay in the dynamic symbol table.
+      # Strip debug symbols from driver to reduce install size
       set(CPACK_STRIP_FILES ON)
+
       set(CPACK_RPM_PACKAGE_LICENSE "Apache-2.0")
-      # Mark the license files so rpm reports them with `rpm -qL` and always installs them.
       set(CPACK_RPM_USER_FILELIST
           "%license ${CPACK_PACKAGING_INSTALL_PREFIX}/${ODBC_DOC_INSTALL_DIR}/LICENSE.txt"
           "%license ${CPACK_PACKAGING_INSTALL_PREFIX}/${ODBC_DOC_INSTALL_DIR}/NOTICE.txt")
     endif()
 
-    # Install ODBC
+    # Install ODBC on unix
     install(TARGETS arrow_flight_sql_odbc_shared
             DESTINATION "${ODBC_INSTALL_DIR}"
             COMPONENT ArrowFlightSQLODBC)
@@ -298,7 +298,7 @@ if(ARROW_FLIGHT_SQL_ODBC_INSTALLER)
     # Upgrade GUID is required to be unchanged for ODBC installer to upgrade
     set(CPACK_WIX_UPGRADE_GUID "DBF27A18-F8BF-423F-9E3A-957414D52C4B")
   elseif(APPLE)
-    # macOS and Linux
+    # macOS
     set(CPACK_GENERATOR "productbuild")
   endif()
 

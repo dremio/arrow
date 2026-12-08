@@ -558,11 +558,6 @@ services:
     #   docker compose run --rm almalinux-cpp-odbc
     # Parameters:
     #   ARCH: amd64
-    #
-    # Arrow and bundled dependencies are linked statically into the driver.
-    # OpenSSL is linked dynamically on purpose: a statically linked OpenSSL
-    # breaks connections when the host process loads another OpenSSL
-    # (DX-128295), and it keeps the system crypto policy and security updates.
     image: ${REPO}:${ARCH_SHORT}-almalinux-9-cpp-odbc
     build:
       context: .
@@ -580,9 +575,9 @@ services:
       ARROW_BUILD_SHARED: "OFF"
       ARROW_BUILD_STATIC: "ON"
       ARROW_BUILD_TYPE: RELEASE
-      # Passed through ARROW_CMAKE_ARGS because cpp_build.sh does not forward
-      # this option.
-      ARROW_CMAKE_ARGS: -DARROW_OPENSSL_USE_SHARED=ON
+      # OpenSSL and zlib are linked dynamically. zlib is needed by gRPC, which looks for
+      # it on the system (zlib-devel in the image), so keep static zlib libraries out.
+      ARROW_CMAKE_ARGS: -DARROW_OPENSSL_USE_SHARED=ON -DZLIB_USE_STATIC_LIBS=OFF
       ARROW_CSV: "OFF"
       # Hardening for the shipped driver: stack protector and checked glibc calls.
       # Arrow adds this to CMAKE_C_FLAGS and CMAKE_CXX_FLAGS (cpp/CMakeLists.txt), which

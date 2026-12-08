@@ -18,7 +18,7 @@
 # under the License.
 
 # $1 is the number of installed instances of the package after this
-# transaction: 0 on removal, 1 or more on upgrade.
+# transaction: 0 on removal, 1 or more on upgrade. $1 is sent by RPM.
 # Only unregister the driver on removal. DSNs are user configuration and are
 # never removed.
 if [ "$1" -eq 0 ]; then

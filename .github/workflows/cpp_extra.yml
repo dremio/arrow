@@ -491,7 +491,6 @@ jobs:
     if: needs.check-enabled.outputs.is_enabled == 'true'
     name: ODBC Linux RPM AMD64 AlmaLinux 9
     runs-on: ubuntu-latest
-    # Bundled dependencies such as gRPC are built from source on a cold cache.
     timeout-minutes: 240
     env:
       ARCH: amd64
@@ -519,7 +518,7 @@ jobs:
           key: docker-volumes-odbc-linux-rpm-${{ github.run_id }}
           restore-keys: |
             docker-volumes-odbc-linux-rpm-
-      # Builds the static driver, generates the RPM, installs it and runs the
+      # Builds the ODBC driver, generates the RPM, installs it and runs the
       # ODBC tests against the installed driver.
       - name: Build, Package and Test
         env:
