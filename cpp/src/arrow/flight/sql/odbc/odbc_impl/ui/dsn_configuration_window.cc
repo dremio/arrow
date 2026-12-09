@@ -167,6 +167,15 @@ int DsnConfigurationWindow::CreateConnectionSettingsGroup(int pos_x, int pos_y,
 
   row_pos += INTERVAL + ROW_HEIGHT;
 
+  std::string catalog = config_.Get(FlightSqlConnection::CATALOG);
+  CONVERT_WIDE_STR(const std::wstring wcatalog, catalog);
+  labels_.push_back(CreateLabel(label_pos_x, row_pos, LABEL_WIDTH, ROW_HEIGHT,
+                                L"Catalog:", ChildId::CATALOG_LABEL));
+  catalog_edit_ = CreateEdit(edit_pos_x, row_pos, edit_size_x, ROW_HEIGHT,
+                             wcatalog.c_str(), ChildId::CATALOG_EDIT);
+
+  row_pos += INTERVAL + ROW_HEIGHT;
+
   connection_settings_group_box_ =
       CreateGroupBox(pos_x, pos_y, size_x, row_pos - pos_y, L"Connection settings",
                      ChildId::CONNECTION_SETTINGS_GROUP_BOX);
@@ -424,6 +433,9 @@ void DsnConfigurationWindow::SaveParameters(Configuration& target_config) {
   } catch (std::exception&) {
     throw DriverException("Invalid port value.");
   }
+
+  catalog_edit_->GetText(text);
+  target_config.Set(FlightSqlConnection::CATALOG, text);
 
   if (0 == auth_type_combo_box_->GetSelection()) {
     user_edit_->GetText(text);
