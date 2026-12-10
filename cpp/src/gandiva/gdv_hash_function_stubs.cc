@@ -29,103 +29,68 @@ extern "C" {
 
 ARROW_SUPPRESS_MISSING_DECLARATIONS_WARNING
 
-#define MD5_HASH_FUNCTION(TYPE)                                                    \
-  GANDIVA_EXPORT                                                                   \
-  const char* gdv_fn_md5_##TYPE(int64_t context, gdv_##TYPE value, bool validity,  \
-                                int32_t* out_length) {                             \
-    if (!validity) {                                                               \
-      return gandiva::gdv_md5_hash(context, NULLPTR, 0, out_length);               \
-    }                                                                              \
-    auto value_as_long = gandiva::gdv_double_to_long((double)value);               \
-    const char* result = gandiva::gdv_md5_hash(context, &value_as_long,            \
-                                               sizeof(value_as_long), out_length); \
-                                                                                   \
-    return result;                                                                 \
+#define MD5_HASH_FUNCTION(TYPE)                                                  \
+  GANDIVA_EXPORT                                                                 \
+  const char* gdv_fn_md5_##TYPE(int64_t context, gdv_##TYPE value,               \
+                                int32_t* out_length) {                           \
+    auto value_as_long = gandiva::gdv_double_to_long((double)value);             \
+    return gandiva::gdv_md5_hash(context, &value_as_long, sizeof(value_as_long), \
+                                 out_length);                                    \
   }
 
 #define MD5_HASH_FUNCTION_BUF(TYPE)                                                      \
   GANDIVA_EXPORT                                                                         \
   const char* gdv_fn_md5_##TYPE(int64_t context, gdv_##TYPE value, int32_t value_length, \
-                                bool value_validity, int32_t* out_length) {              \
-    if (!value_validity) {                                                               \
-      return gandiva::gdv_md5_hash(context, NULLPTR, 0, out_length);                     \
-    }                                                                                    \
+                                int32_t* out_length) {                                   \
     return gandiva::gdv_md5_hash(context, value, value_length, out_length);              \
   }
 
-#define SHA1_HASH_FUNCTION(TYPE)                                                    \
+#define SHA1_HASH_FUNCTION(TYPE)                                                  \
+  GANDIVA_EXPORT                                                                  \
+  const char* gdv_fn_sha1_##TYPE(int64_t context, gdv_##TYPE value,               \
+                                 int32_t* out_length) {                           \
+    auto value_as_long = gandiva::gdv_double_to_long((double)value);              \
+    return gandiva::gdv_sha1_hash(context, &value_as_long, sizeof(value_as_long), \
+                                  out_length);                                    \
+  }
+
+#define SHA1_HASH_FUNCTION_BUF(TYPE)                                          \
+  GANDIVA_EXPORT                                                              \
+  const char* gdv_fn_sha1_##TYPE(int64_t context, gdv_##TYPE value,           \
+                                 int32_t value_length, int32_t* out_length) { \
+    return gandiva::gdv_sha1_hash(context, value, value_length, out_length);  \
+  }
+
+#define SHA512_HASH_FUNCTION(TYPE)                                                  \
   GANDIVA_EXPORT                                                                    \
-  const char* gdv_fn_sha1_##TYPE(int64_t context, gdv_##TYPE value, bool validity,  \
-                                 int32_t* out_length) {                             \
-    if (!validity) {                                                                \
-      return gandiva::gdv_sha1_hash(context, NULLPTR, 0, out_length);               \
-    }                                                                               \
+  const char* gdv_fn_sha512_##TYPE(int64_t context, gdv_##TYPE value,               \
+                                   int32_t* out_length) {                           \
     auto value_as_long = gandiva::gdv_double_to_long((double)value);                \
-    const char* result = gandiva::gdv_sha1_hash(context, &value_as_long,            \
-                                                sizeof(value_as_long), out_length); \
-                                                                                    \
-    return result;                                                                  \
+    return gandiva::gdv_sha512_hash(context, &value_as_long, sizeof(value_as_long), \
+                                    out_length);                                    \
   }
 
-#define SHA1_HASH_FUNCTION_BUF(TYPE)                                         \
-  GANDIVA_EXPORT                                                             \
-  const char* gdv_fn_sha1_##TYPE(int64_t context, gdv_##TYPE value,          \
-                                 int32_t value_length, bool value_validity,  \
-                                 int32_t* out_length) {                      \
-    if (!value_validity) {                                                   \
-      return gandiva::gdv_sha1_hash(context, NULLPTR, 0, out_length);        \
-    }                                                                        \
-    return gandiva::gdv_sha1_hash(context, value, value_length, out_length); \
+#define SHA512_HASH_FUNCTION_BUF(TYPE)                                          \
+  GANDIVA_EXPORT                                                                \
+  const char* gdv_fn_sha512_##TYPE(int64_t context, gdv_##TYPE value,           \
+                                   int32_t value_length, int32_t* out_length) { \
+    return gandiva::gdv_sha512_hash(context, value, value_length, out_length);  \
   }
 
-#define SHA512_HASH_FUNCTION(TYPE)                                                    \
-  GANDIVA_EXPORT                                                                      \
-  const char* gdv_fn_sha512_##TYPE(int64_t context, gdv_##TYPE value, bool validity,  \
-                                   int32_t* out_length) {                             \
-    if (!validity) {                                                                  \
-      return gandiva::gdv_sha512_hash(context, NULLPTR, 0, out_length);               \
-    }                                                                                 \
-    auto value_as_long = gandiva::gdv_double_to_long((double)value);                  \
-    const char* result = gandiva::gdv_sha512_hash(context, &value_as_long,            \
-                                                  sizeof(value_as_long), out_length); \
-    return result;                                                                    \
+#define SHA256_HASH_FUNCTION(TYPE)                                                  \
+  GANDIVA_EXPORT                                                                    \
+  const char* gdv_fn_sha256_##TYPE(int64_t context, gdv_##TYPE value,               \
+                                   int32_t* out_length) {                           \
+    auto value_as_long = gandiva::gdv_double_to_long((double)value);                \
+    return gandiva::gdv_sha256_hash(context, &value_as_long, sizeof(value_as_long), \
+                                    out_length);                                    \
   }
 
-#define SHA512_HASH_FUNCTION_BUF(TYPE)                                         \
-  GANDIVA_EXPORT                                                               \
-  const char* gdv_fn_sha512_##TYPE(int64_t context, gdv_##TYPE value,          \
-                                   int32_t value_length, bool value_validity,  \
-                                   int32_t* out_length) {                      \
-    if (!value_validity) {                                                     \
-      return gandiva::gdv_sha512_hash(context, NULLPTR, 0, out_length);        \
-    }                                                                          \
-                                                                               \
-    return gandiva::gdv_sha512_hash(context, value, value_length, out_length); \
-  }
-
-#define SHA256_HASH_FUNCTION(TYPE)                                                    \
-  GANDIVA_EXPORT                                                                      \
-  const char* gdv_fn_sha256_##TYPE(int64_t context, gdv_##TYPE value, bool validity,  \
-                                   int32_t* out_length) {                             \
-    if (!validity) {                                                                  \
-      return gandiva::gdv_sha256_hash(context, NULLPTR, 0, out_length);               \
-    }                                                                                 \
-    auto value_as_long = gandiva::gdv_double_to_long((double)value);                  \
-    const char* result = gandiva::gdv_sha256_hash(context, &value_as_long,            \
-                                                  sizeof(value_as_long), out_length); \
-    return result;                                                                    \
-  }
-
-#define SHA256_HASH_FUNCTION_BUF(TYPE)                                         \
-  GANDIVA_EXPORT                                                               \
-  const char* gdv_fn_sha256_##TYPE(int64_t context, gdv_##TYPE value,          \
-                                   int32_t value_length, bool value_validity,  \
-                                   int32_t* out_length) {                      \
-    if (!value_validity) {                                                     \
-      return gandiva::gdv_sha256_hash(context, NULLPTR, 0, out_length);        \
-    }                                                                          \
-                                                                               \
-    return gandiva::gdv_sha256_hash(context, value, value_length, out_length); \
+#define SHA256_HASH_FUNCTION_BUF(TYPE)                                          \
+  GANDIVA_EXPORT                                                                \
+  const char* gdv_fn_sha256_##TYPE(int64_t context, gdv_##TYPE value,           \
+                                   int32_t value_length, int32_t* out_length) { \
+    return gandiva::gdv_sha256_hash(context, value, value_length, out_length);  \
   }
 
 // Expand inner macro for all numeric types.
@@ -170,11 +135,7 @@ SHA_VAR_LEN_PARAMS(SHA1_HASH_FUNCTION_BUF)
 GANDIVA_EXPORT
 const char* gdv_fn_md5_decimal128(int64_t context, int64_t x_high, uint64_t x_low,
                                   int32_t /*x_precision*/, int32_t /*x_scale*/,
-                                  gdv_boolean x_isvalid, int32_t* out_length) {
-  if (!x_isvalid) {
-    return gandiva::gdv_md5_hash(context, NULLPTR, 0, out_length);
-  }
-
+                                  int32_t* out_length) {
   const gandiva::BasicDecimal128 decimal_128(x_high, x_low);
   return gandiva::gdv_md5_hash(context, decimal_128.ToBytes().data(), 16, out_length);
 }
@@ -182,11 +143,7 @@ const char* gdv_fn_md5_decimal128(int64_t context, int64_t x_high, uint64_t x_lo
 GANDIVA_EXPORT
 const char* gdv_fn_sha512_decimal128(int64_t context, int64_t x_high, uint64_t x_low,
                                      int32_t /*x_precision*/, int32_t /*x_scale*/,
-                                     gdv_boolean x_isvalid, int32_t* out_length) {
-  if (!x_isvalid) {
-    return gandiva::gdv_sha512_hash(context, NULLPTR, 0, out_length);
-  }
-
+                                     int32_t* out_length) {
   const gandiva::BasicDecimal128 decimal_128(x_high, x_low);
   return gandiva::gdv_sha512_hash(context, decimal_128.ToBytes().data(), 16, out_length);
 }
@@ -194,11 +151,7 @@ const char* gdv_fn_sha512_decimal128(int64_t context, int64_t x_high, uint64_t x
 GANDIVA_EXPORT
 const char* gdv_fn_sha256_decimal128(int64_t context, int64_t x_high, uint64_t x_low,
                                      int32_t /*x_precision*/, int32_t /*x_scale*/,
-                                     gdv_boolean x_isvalid, int32_t* out_length) {
-  if (!x_isvalid) {
-    return gandiva::gdv_sha256_hash(context, NULLPTR, 0, out_length);
-  }
-
+                                     int32_t* out_length) {
   const gandiva::BasicDecimal128 decimal_128(x_high, x_low);
   return gandiva::gdv_sha256_hash(context, decimal_128.ToBytes().data(), 16, out_length);
 }
@@ -206,11 +159,7 @@ const char* gdv_fn_sha256_decimal128(int64_t context, int64_t x_high, uint64_t x
 GANDIVA_EXPORT
 const char* gdv_fn_sha1_decimal128(int64_t context, int64_t x_high, uint64_t x_low,
                                    int32_t /*x_precision*/, int32_t /*x_scale*/,
-                                   gdv_boolean x_isvalid, int32_t* out_length) {
-  if (!x_isvalid) {
-    return gandiva::gdv_sha1_hash(context, NULLPTR, 0, out_length);
-  }
-
+                                   int32_t* out_length) {
   const gandiva::BasicDecimal128 decimal_128(x_high, x_low);
   return gandiva::gdv_sha1_hash(context, decimal_128.ToBytes().data(), 16, out_length);
 }
@@ -228,7 +177,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i8_type(),      // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_md5_int8", types->i8_ptr_type() /*return_type*/,
@@ -238,7 +186,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i16_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_md5_int16",
@@ -249,7 +196,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i32_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_md5_int32",
@@ -260,7 +206,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i64_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_md5_int64",
@@ -271,7 +216,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i8_type(),      // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_md5_uint8",
@@ -282,7 +226,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i16_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_md5_uint16",
@@ -293,7 +236,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i32_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_md5_uint32",
@@ -304,7 +246,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i64_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_md5_uint64",
@@ -315,7 +256,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->float_type(),   // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_md5_float32",
@@ -326,7 +266,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->double_type(),  // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_md5_float64",
@@ -336,8 +275,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   // gdv_fn_md5_boolean
   args = {
       types->i64_type(),     // context
-      types->i1_type(),      // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_md5_boolean",
@@ -348,7 +285,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i64_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_md5_date64",
@@ -359,7 +295,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i32_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_md5_date32",
@@ -370,7 +305,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i32_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_md5_time32",
@@ -381,7 +315,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i64_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_md5_timestamp",
@@ -393,7 +326,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
       types->i64_type(),     // context
       types->i8_ptr_type(),  // const char*
       types->i32_type(),     // value_length
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out
   };
 
@@ -405,7 +337,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
       types->i64_type(),     // context
       types->i8_ptr_type(),  // const char*
       types->i32_type(),     // value_length
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out
   };
 
@@ -417,7 +348,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i8_type(),      // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha1_int8",
@@ -428,7 +358,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i16_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha1_int16",
@@ -439,7 +368,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i32_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha1_int32",
@@ -450,7 +378,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i64_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha1_int64",
@@ -461,7 +388,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i8_type(),      // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha1_uint8",
@@ -472,7 +398,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i16_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha1_uint16",
@@ -483,7 +408,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i32_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha1_uint32",
@@ -494,7 +418,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i64_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha1_uint64",
@@ -505,7 +428,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->float_type(),   // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha1_float32",
@@ -516,7 +438,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->double_type(),  // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha1_float64",
@@ -526,8 +447,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   // gdv_fn_sha1_boolean
   args = {
       types->i64_type(),     // context
-      types->i1_type(),      // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha1_boolean",
@@ -538,7 +457,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i64_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha1_date64",
@@ -549,7 +467,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i32_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha1_date32",
@@ -560,7 +477,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i32_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha1_time32",
@@ -571,7 +487,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i64_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha1_timestamp",
@@ -583,7 +498,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
       types->i64_type(),     // context
       types->i8_ptr_type(),  // const char*
       types->i32_type(),     // value_length
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out
   };
 
@@ -596,7 +510,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
       types->i64_type(),     // context
       types->i8_ptr_type(),  // const char*
       types->i32_type(),     // value_length
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out
   };
 
@@ -608,7 +521,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i8_type(),      // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha512_int8",
@@ -619,7 +531,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i16_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha512_int16",
@@ -630,7 +541,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i32_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha512_int32",
@@ -641,7 +551,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i64_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha512_int64",
@@ -652,7 +561,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i8_type(),      // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha512_uint8",
@@ -663,7 +571,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i16_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha512_uint16",
@@ -674,7 +581,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i32_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha512_uint32",
@@ -685,7 +591,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i64_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha512_uint64",
@@ -696,7 +601,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->float_type(),   // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha512_float32",
@@ -707,7 +611,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->double_type(),  // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha512_float64",
@@ -717,8 +620,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   // gdv_fn_sha512_boolean
   args = {
       types->i64_type(),     // context
-      types->i1_type(),      // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha512_boolean",
@@ -729,7 +630,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i64_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha512_date64",
@@ -740,7 +640,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i32_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha512_date32",
@@ -751,7 +650,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i32_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha512_time32",
@@ -762,7 +660,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i64_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha512_timestamp",
@@ -774,7 +671,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
       types->i64_type(),     // context
       types->i8_ptr_type(),  // const char*
       types->i32_type(),     // value_length
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out
   };
 
@@ -787,7 +683,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
       types->i64_type(),     // context
       types->i8_ptr_type(),  // const char*
       types->i32_type(),     // value_length
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out
   };
 
@@ -799,7 +694,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i8_type(),      // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha256_int8",
@@ -810,7 +704,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i16_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha256_int16",
@@ -821,7 +714,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i32_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha256_int32",
@@ -832,7 +724,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i64_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha256_int64",
@@ -843,7 +734,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i8_type(),      // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha256_uint8",
@@ -854,7 +744,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i16_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha256_uint16",
@@ -865,7 +754,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i32_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha256_uint32",
@@ -876,7 +764,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i64_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha256_uint64",
@@ -887,7 +774,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->float_type(),   // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha256_float32",
@@ -898,7 +784,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->double_type(),  // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha256_float64",
@@ -908,8 +793,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   // gdv_fn_sha256_boolean
   args = {
       types->i64_type(),     // context
-      types->i1_type(),      // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha256_boolean",
@@ -920,7 +803,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i64_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha256_date64",
@@ -931,7 +813,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i32_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha256_date32",
@@ -942,7 +823,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i32_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha256_time32",
@@ -953,7 +833,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   args = {
       types->i64_type(),     // context
       types->i64_type(),     // value
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha256_timestamp",
@@ -965,7 +844,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
       types->i64_type(),     // context
       types->i8_ptr_type(),  // const char*
       types->i32_type(),     // value_length
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out
   };
 
@@ -978,7 +856,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
       types->i64_type(),     // context
       types->i8_ptr_type(),  // const char*
       types->i32_type(),     // value_length
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out
   };
 
@@ -993,7 +870,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
       types->i64_type(),     // low_bits
       types->i32_type(),     // precision
       types->i32_type(),     // scale
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out length
   };
 
@@ -1008,7 +884,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
       types->i64_type(),     // low_bits
       types->i32_type(),     // precision
       types->i32_type(),     // scale
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out length
   };
 
@@ -1023,7 +898,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
       types->i64_type(),     // low_bits
       types->i32_type(),     // precision
       types->i32_type(),     // scale
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out length
   };
 
@@ -1038,7 +912,6 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
       types->i64_type(),     // low_bits
       types->i32_type(),     // precision
       types->i32_type(),     // scale
-      types->i1_type(),      // validity
       types->i32_ptr_type()  // out length
   };
 

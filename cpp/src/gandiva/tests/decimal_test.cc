@@ -1345,8 +1345,8 @@ TEST_F(TestDecimal, TestSha) {
   ASSERT_OK(status);
 
   auto response = outputs.at(0);
-  EXPECT_EQ(response->null_count(), 0);
-  EXPECT_NE(response->GetScalar(0).ValueOrDie()->ToString(), "");
+  EXPECT_EQ(response->null_count(), 1);
+  EXPECT_TRUE(response->IsNull(0));
 
   // Checks if the hash size in response is correct
   const int sha1_hash_size = 40;
@@ -1358,8 +1358,8 @@ TEST_F(TestDecimal, TestSha) {
   }
 
   response = outputs.at(1);
-  EXPECT_EQ(response->null_count(), 0);
-  EXPECT_NE(response->GetScalar(0).ValueOrDie()->ToString(), "");
+  EXPECT_EQ(response->null_count(), 1);
+  EXPECT_TRUE(response->IsNull(0));
 
   // Checks if the hash size in response is correct
   const int sha256_hash_size = 64;
