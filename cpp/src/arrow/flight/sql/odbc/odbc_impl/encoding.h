@@ -72,11 +72,26 @@ template <typename CHAR_TYPE>
 inline void Utf8ToWcs(const char* utf8_string, size_t length,
                       std::vector<uint8_t>* result) {
   std::basic_string<CHAR_TYPE> string;
-  if constexpr (sizeof(CHAR_TYPE) == sizeof(char16_t)) {
-    ::utf8::utf8to16(utf8_string, utf8_string + length, std::back_inserter(string));
-  } else {
-    static_assert(sizeof(CHAR_TYPE) == sizeof(char32_t));
-    ::utf8::utf8to32(utf8_string, utf8_string + length, std::back_inserter(string));
+  try {
+    if constexpr (sizeof(CHAR_TYPE) == sizeof(char16_t)) {
+      ::utf8::utf8to16(utf8_string, utf8_string + length, std::back_inserter(string));
+    } else {
+      static_assert(sizeof(CHAR_TYPE) == sizeof(char32_t));
+      ::utf8::utf8to32(utf8_string, utf8_string + length, std::back_inserter(string));
+    }
+  } catch (const ::utf8::exception&) {
+    // The data contains text in a format the system can’t read correctly.
+    // Instead of stopping the entire download, the system replaces the
+    // unreadable characters with `U+FFFD` and continues.
+    string.clear();
+    std::string sanitized;
+    ::utf8::replace_invalid(utf8_string, utf8_string + length,
+                            std::back_inserter(sanitized));
+    if constexpr (sizeof(CHAR_TYPE) == sizeof(char16_t)) {
+      ::utf8::utf8to16(sanitized.begin(), sanitized.end(), std::back_inserter(string));
+    } else {
+      ::utf8::utf8to32(sanitized.begin(), sanitized.end(), std::back_inserter(string));
+    }
   }
 
   auto length_in_bytes = static_cast<uint32_t>(string.size() * sizeof(CHAR_TYPE));
