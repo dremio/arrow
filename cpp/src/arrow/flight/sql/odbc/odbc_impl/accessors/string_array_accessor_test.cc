@@ -17,6 +17,9 @@
 
 #include "arrow/flight/sql/odbc/odbc_impl/accessors/string_array_accessor.h"
 
+#if defined(__APPLE__)
+#  include <CoreFoundation/CoreFoundation.h>
+#endif
 #include "arrow/flight/sql/odbc/odbc_impl/encoding.h"
 #include "arrow/testing/builder.h"
 #include "gtest/gtest.h"
@@ -48,6 +51,41 @@ TEST(StringArrayAccessor, Test_CDataType_CHAR_Basic) {
     ASSERT_EQ(values[i], std::string(buffer.data() + i * max_str_len));
   }
 }
+
+#if defined(__APPLE__)
+TEST(StringArrayAccessor, Test_CDataType_CHAR_NonAsciiSystemEncoding) {
+  if (CFStringGetSystemEncoding() != kCFStringEncodingMacRoman) {
+    GTEST_SKIP() << "Expected bytes below assume the Mac Roman system encoding";
+  }
+
+  // "äöüß" and "😀" (not representable in Mac Roman)
+  std::vector<std::string> values = {"\xC3\xA4\xC3\xB6\xC3\xBC\xC3\x9F",
+                                     "\xF0\x9F\x98\x80"};
+  std::shared_ptr<Array> array;
+  ArrayFromVector<StringType, std::string>(values, &array);
+
+  StringArrayFlightSqlAccessor<CDataType_CHAR, char> accessor(array.get());
+
+  size_t max_str_len = 64;
+  std::vector<char> buffer(values.size() * max_str_len);
+  std::vector<ssize_t> str_len_buffer(values.size());
+
+  ColumnBinding binding(CDataType_CHAR, 0, 0, buffer.data(), max_str_len,
+                        str_len_buffer.data());
+
+  int64_t value_offset = 0;
+  Diagnostics diagnostics("Foo", "Foo", OdbcVersion::V_3);
+  ASSERT_EQ(values.size(),
+            accessor.GetColumnarData(&binding, 0, values.size(), value_offset, false,
+                                     diagnostics, nullptr));
+
+  ASSERT_EQ(4, str_len_buffer[0]);
+  EXPECT_EQ("\x8A\x9A\x9F\xA7", std::string(buffer.data(), 4));
+
+  ASSERT_EQ(1, str_len_buffer[1]);
+  EXPECT_EQ("?", std::string(buffer.data() + max_str_len, 1));
+}
+#endif
 
 TEST(StringArrayAccessor, Test_CDataType_CHAR_Truncation) {
   std::vector<std::string> values = {"ABCDEFABCDEFABCDEFABCDEFABCDEFABCDEFABCDEF"};
