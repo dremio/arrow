@@ -21,6 +21,7 @@
 
 #include "arrow/memory_pool.h"
 #include "arrow/status.h"
+#include "arrow/util/decimal.h"
 #include "gandiva/projector.h"
 #include "gandiva/tests/test_util.h"
 #include "gandiva/tree_expr_builder.h"
@@ -274,11 +275,9 @@ TEST_F(TestHash, TestSha512Varlen) {
   auto response = outputs.at(0);
   const int sha512_hash_size = 128;
 
-  EXPECT_EQ(response->null_count(), 0);
-
-  // Checks that the null value was hashed
-  EXPECT_NE(response->GetScalar(0).ValueOrDie()->ToString(), "");
-  EXPECT_EQ(response->GetScalar(0).ValueOrDie()->ToString().size(), sha512_hash_size);
+  // Checks that the null value stays null
+  EXPECT_EQ(response->null_count(), 1);
+  EXPECT_TRUE(response->IsNull(0));
 
   // Check that all generated hashes were different
   for (int i = 1; i < num_records; ++i) {
@@ -414,11 +413,9 @@ TEST_F(TestHash, TestSha256Varlen) {
   auto response = outputs.at(0);
   const int sha256_hash_size = 64;
 
-  EXPECT_EQ(response->null_count(), 0);
-
-  // Checks that the null value was hashed
-  EXPECT_NE(response->GetScalar(0).ValueOrDie()->ToString(), "");
-  EXPECT_EQ(response->GetScalar(0).ValueOrDie()->ToString().size(), sha256_hash_size);
+  // Checks that the null value stays null
+  EXPECT_EQ(response->null_count(), 1);
+  EXPECT_TRUE(response->IsNull(0));
 
   // Check that all generated hashes were different
   for (int i = 1; i < num_records; ++i) {
@@ -554,11 +551,9 @@ TEST_F(TestHash, TestSha1Varlen) {
   auto response = outputs.at(0);
   const int sha1_hash_size = 40;
 
-  EXPECT_EQ(response->null_count(), 0);
-
-  // Checks that the null value was hashed
-  EXPECT_NE(response->GetScalar(0).ValueOrDie()->ToString(), "");
-  EXPECT_EQ(response->GetScalar(0).ValueOrDie()->ToString().size(), sha1_hash_size);
+  // Checks that the null value stays null
+  EXPECT_EQ(response->null_count(), 1);
+  EXPECT_TRUE(response->IsNull(0));
 
   // Check that all generated hashes were different
   for (int i = 1; i < num_records; ++i) {
@@ -964,11 +959,9 @@ TEST_F(TestHash, TestMD5Varlen) {
   auto response = outputs.at(0);
   const int MD5_hash_size = 32;
 
-  EXPECT_EQ(response->null_count(), 0);
-
-  // Checks that the null value was hashed
-  EXPECT_NE(response->GetScalar(0).ValueOrDie()->ToString(), "");
-  EXPECT_EQ(response->GetScalar(0).ValueOrDie()->ToString().size(), MD5_hash_size);
+  // Checks that the null value stays null
+  EXPECT_EQ(response->null_count(), 1);
+  EXPECT_TRUE(response->IsNull(0));
 
   // Check that all generated hashes were different
   for (int i = 1; i < num_records; ++i) {
@@ -976,6 +969,63 @@ TEST_F(TestHash, TestMD5Varlen) {
 
     EXPECT_EQ(value_at_position.size(), MD5_hash_size);
     EXPECT_NE(value_at_position, response->GetScalar(i - 1).ValueOrDie()->ToString());
+  }
+}
+
+TEST_F(TestHash, TestCryptoHashesOfNullAreNull) {
+  auto field_a = field("a", utf8());
+  auto field_b = field("b", arrow::binary());
+  auto field_c = field("c", int32());
+  auto field_d = field("d", float64());
+  auto decimal_5_2 = arrow::decimal128(5, 2);
+  auto field_e = field("e", decimal_5_2);
+  auto schema = arrow::schema({field_a, field_b, field_c, field_d, field_e});
+
+  // function name and the size of its hex string
+  const std::vector<std::pair<std::string, int>> functions = {
+      {"hashMD5", 32}, {"md5", 32},         {"hashSHA1", 40},
+      {"sha", 40},     {"sha1", 40},        {"hashSHA256", 64},
+      {"sha256", 64},  {"hashSHA512", 128}, {"sha512", 128}};
+
+  ExpressionVector expressions;
+  for (const auto& function : functions) {
+    for (const auto& input : schema->fields()) {
+      auto node = TreeExprBuilder::MakeFunction(
+          function.first, {TreeExprBuilder::MakeField(input)}, utf8());
+      expressions.push_back(TreeExprBuilder::MakeExpression(node, field("res", utf8())));
+    }
+  }
+
+  std::shared_ptr<Projector> projector;
+  auto status = Projector::Make(schema, expressions, TestConfiguration(), &projector);
+  ASSERT_OK(status) << status.message();
+
+  // The first row is null in every column, the second row is valid.
+  int num_records = 2;
+  auto validity_array = {false, true};
+  auto in_batch = arrow::RecordBatch::Make(
+      schema, num_records,
+      {MakeArrowArrayUtf8({"foo", "bar"}, validity_array),
+       MakeArrowArrayBinary({"foo", "bar"}, validity_array),
+       MakeArrowArrayInt32({1, 2}, validity_array),
+       MakeArrowArrayFloat64({1.0, 2.0}, validity_array),
+       MakeArrowArrayDecimal(decimal_5_2,
+                             {arrow::Decimal128(100), arrow::Decimal128(200)},
+                             validity_array)});
+
+  arrow::ArrayVector outputs;
+  status = projector->Evaluate(*in_batch, pool_, &outputs);
+  ASSERT_OK(status);
+
+  for (size_t i = 0; i < outputs.size(); ++i) {
+    const auto& function = functions[i / schema->num_fields()];
+    const auto& input = schema->field(static_cast<int>(i % schema->num_fields()));
+    SCOPED_TRACE(function.first + "(" + input->ToString() + ")");
+
+    EXPECT_EQ(outputs[i]->null_count(), 1);
+    EXPECT_TRUE(outputs[i]->IsNull(0));
+    ASSERT_TRUE(outputs[i]->IsValid(1));
+    EXPECT_EQ(outputs[i]->GetScalar(1).ValueOrDie()->ToString().size(), function.second);
   }
 }
 
