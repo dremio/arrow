@@ -178,9 +178,9 @@ target_link_libraries(arrow_odbc_spi_impl_cli arrow_odbc_spi_impl)
 if(APPLE)
   # macOS - always static
   # Link ODBCINST on macOS so the test can find SQLGetPrivateProfileString(W).
-  set(ODBC_SPI_IMPL_TEST_STATIC_LIBS arrow_odbc_spi_impl ${ODBCINST}
-                                     arrow_flight_testing_static
-                                     ${ARROW_TEST_STATIC_LINK_LIBS})
+  set(ODBC_SPI_IMPL_TEST_STATIC_LIBS
+      arrow_odbc_spi_impl ${ODBCINST} arrow_flight_testing_static
+      ${ARROW_TEST_STATIC_LINK_LIBS})
   set(ODBC_SPI_IMPL_TEST_EXTRA_LIBS "")
 elseif(ARROW_FLIGHT_TEST_LINKAGE STREQUAL "static")
   set(ODBC_SPI_IMPL_TEST_STATIC_LIBS arrow_odbc_spi_impl arrow_flight_testing_static
