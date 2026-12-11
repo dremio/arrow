@@ -15,7 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
+#include <algorithm>
 #include <memory>
+#include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -24,12 +27,15 @@
 
 #include "arrow/io/buffered.h"
 #include "arrow/io/file.h"
+#include "arrow/io/memory.h"
+#include "arrow/table.h"
 #include "arrow/testing/gtest_util.h"
 #include "arrow/util/bit_util.h"
 #include "arrow/util/bitmap_builders.h"
 #include "arrow/util/config.h"
 #include "arrow/util/key_value_metadata.h"
 
+#include "parquet/arrow/writer.h"
 #include "parquet/bloom_filter.h"
 #include "parquet/bloom_filter_writer.h"
 #include "parquet/column_page.h"
@@ -119,13 +125,16 @@ class TestPrimitiveWriter : public PrimitiveTypedTest<TestType> {
     if (column_properties.encoding() == Encoding::PLAIN_DICTIONARY ||
         column_properties.encoding() == Encoding::RLE_DICTIONARY) {
       wp_builder.enable_dictionary();
-      wp_builder.dictionary_pagesize_limit(DICTIONARY_PAGE_SIZE);
+      wp_builder.dictionary_pagesize_limit(dictionary_pagesize_limit_);
     } else {
       wp_builder.disable_dictionary();
       wp_builder.encoding(column_properties.encoding());
     }
     if (enable_checksum) {
       wp_builder.enable_page_checksum();
+    }
+    if (enable_dictionary_benefit_check_) {
+      wp_builder.enable_dictionary_benefit_check();
     }
     wp_builder.max_statistics_size(column_properties.max_statistics_size());
     wp_builder.data_pagesize(page_size);
@@ -275,6 +284,85 @@ class TestPrimitiveWriter : public PrimitiveTypedTest<TestType> {
         ASSERT_EQ(encoding_stats[i].page_type, PageType::DATA_PAGE);
       }
     }
+  }
+
+  // Makes values_[begin, end) repeat the first `distinct` values of that range.
+  void RepeatValues(int64_t begin, int64_t end, int64_t distinct) {
+    for (int64_t i = begin + distinct; i < end; i++) {
+      this->values_[i] = this->values_[begin + (i - begin) % distinct];
+    }
+  }
+
+  // Writes num_levels levels (def_levels, or all values present if empty) from values_
+  // with dictionary encoding. The dictionary page size limit is set out of reach, so only
+  // the benefit check can switch to PLAIN. Checks that the rows read back unchanged and
+  // returns the encoding of each data page in file order.
+  std::vector<Encoding::type> WriteDictionaryPages(
+      bool benefit_check, int64_t num_levels, const std::vector<int16_t>& def_levels = {},
+      ParquetVersion::type version = ParquetVersion::PARQUET_2_6,
+      ParquetDataPageVersion data_page_version = ParquetDataPageVersion::V1,
+      int64_t page_size = kDefaultDataPageSize, int64_t max_rows_per_page = 1000,
+      int64_t dictionary_pagesize_limit = int64_t{1} << 30) {
+    ColumnProperties column_properties;
+    column_properties.set_dictionary_enabled(true);
+    column_properties.set_encoding(version == ParquetVersion::PARQUET_1_0
+                                       ? Encoding::PLAIN_DICTIONARY
+                                       : Encoding::RLE_DICTIONARY);
+    enable_dictionary_benefit_check_ = benefit_check;
+    dictionary_pagesize_limit_ = dictionary_pagesize_limit;
+    auto writer =
+        this->BuildWriter(num_levels, column_properties, version, data_page_version,
+                          /*enable_checksum=*/false, page_size, max_rows_per_page);
+    enable_dictionary_benefit_check_ = false;
+    dictionary_pagesize_limit_ = DICTIONARY_PAGE_SIZE;
+    writer->WriteBatch(num_levels, def_levels.empty() ? nullptr : def_levels.data(),
+                       nullptr, this->values_ptr_);
+    writer->Close();
+
+    PARQUET_ASSIGN_OR_THROW(auto buffer, sink_->Finish());
+    std::vector<Encoding::type> encodings;
+    auto pages =
+        PageReader::Open(std::make_shared<::arrow::io::BufferReader>(buffer), num_levels,
+                         Compression::UNCOMPRESSED, ReaderProperties(), *this->descr_);
+    while (auto page = pages->NextPage()) {
+      if (page->type() == PageType::DATA_PAGE || page->type() == PageType::DATA_PAGE_V2) {
+        encodings.push_back(static_cast<const DataPage&>(*page).encoding());
+      }
+    }
+
+    // Read the rows back level by level, since nullable rows carry no values.
+    sink_ = CreateOutputStream();
+    PARQUET_THROW_NOT_OK(sink_->Write(buffer));
+    BuildReader(num_levels);
+    this->SetupValuesOut(num_levels);
+    definition_levels_out_.assign(num_levels, 0);
+    repetition_levels_out_.assign(num_levels, 0);
+    int64_t levels_read = 0;
+    values_read_ = 0;
+    while (levels_read < num_levels) {
+      int64_t values = 0;
+      int64_t levels = reader_->ReadBatch(num_levels - levels_read,
+                                          definition_levels_out_.data() + levels_read,
+                                          repetition_levels_out_.data() + levels_read,
+                                          this->values_out_ptr_ + values_read_, &values);
+      if (levels == 0) break;
+      levels_read += levels;
+      values_read_ += values;
+    }
+    this->SyncValuesOut();
+    EXPECT_EQ(num_levels, levels_read);
+    int64_t num_values = num_levels;
+    if (!def_levels.empty()) {
+      num_values = std::count(def_levels.begin(), def_levels.end(), int16_t{1});
+      EXPECT_EQ(def_levels, definition_levels_out_);
+    }
+    EXPECT_EQ(num_values, values_read_);
+    using ValueVector = std::vector<typename TestType::c_type>;
+    ValueVector expected(this->values_.begin(), this->values_.begin() + num_values);
+    ValueVector actual(this->values_out_.begin(),
+                       this->values_out_.begin() + values_read_);
+    EXPECT_EQ(expected, actual);
+    return encodings;
   }
 
   void WriteRequiredWithSettings(Encoding::type encoding, Compression::type compression,
@@ -440,6 +528,8 @@ class TestPrimitiveWriter : public PrimitiveTypedTest<TestType> {
   std::shared_ptr<::arrow::io::BufferOutputStream> sink_;
   std::shared_ptr<WriterProperties> writer_properties_;
   std::vector<std::vector<uint8_t>> data_buffer_;
+  bool enable_dictionary_benefit_check_ = false;
+  int64_t dictionary_pagesize_limit_ = DICTIONARY_PAGE_SIZE;
 };
 
 template <typename TestType>
@@ -806,6 +896,229 @@ TYPED_TEST(TestPrimitiveWriter, RequiredLargeChunk) {
 TYPED_TEST(TestPrimitiveWriter, DictionaryFallbackVersion1_0) {
   this->TestDictionaryFallbackEncoding(ParquetVersion::PARQUET_1_0,
                                        ParquetDataPageVersion::V1);
+}
+
+// The page encodings expected from a column chunk of 1,000-row pages: `dictionary`
+// dictionary-encoded pages followed by `plain` PLAIN pages.
+std::vector<Encoding::type> ExpectedPages(Encoding::type dictionary_encoding,
+                                          int dictionary, int plain) {
+  std::vector<Encoding::type> pages(dictionary, dictionary_encoding);
+  pages.insert(pages.end(), plain, Encoding::PLAIN);
+  return pages;
+}
+
+constexpr int64_t kBenefitCheckRows = 4000;
+
+// The first page of unique values gains nothing from a dictionary, so the writer keeps
+// that page and switches the later pages to PLAIN.
+TYPED_TEST(TestPrimitiveWriter, DictionaryBenefitCheckFallsBackAfterFirstPage) {
+  if (this->type_num() == Type::BOOLEAN) {
+    GTEST_SKIP() << "BOOLEAN is never dictionary-encoded";
+  }
+  for (auto [version, data_page_version, dictionary_encoding] :
+       {std::tuple{ParquetVersion::PARQUET_1_0, ParquetDataPageVersion::V1,
+                   Encoding::PLAIN_DICTIONARY},
+        std::tuple{ParquetVersion::PARQUET_2_6, ParquetDataPageVersion::V1,
+                   Encoding::RLE_DICTIONARY},
+        std::tuple{ParquetVersion::PARQUET_2_6, ParquetDataPageVersion::V2,
+                   Encoding::RLE_DICTIONARY}}) {
+    this->GenerateData(kBenefitCheckRows);
+    ASSERT_EQ(ExpectedPages(dictionary_encoding, 1, 3),
+              this->WriteDictionaryPages(/*benefit_check=*/true, kBenefitCheckRows, {},
+                                         version, data_page_version));
+  }
+}
+
+// Without the check, the same values stay dictionary-encoded until the size limit.
+TYPED_TEST(TestPrimitiveWriter, DictionaryBenefitCheckDisabledKeepsDictionary) {
+  if (this->type_num() == Type::BOOLEAN) {
+    GTEST_SKIP() << "BOOLEAN is never dictionary-encoded";
+  }
+  this->GenerateData(kBenefitCheckRows);
+  ASSERT_EQ(ExpectedPages(Encoding::RLE_DICTIONARY, 4, 0),
+            this->WriteDictionaryPages(/*benefit_check=*/false, kBenefitCheckRows));
+}
+
+// A low-cardinality first page shrinks under dictionary encoding, so the whole column
+// chunk keeps the dictionary.
+TYPED_TEST(TestPrimitiveWriter, DictionaryBenefitCheckKeepsBeneficialDictionary) {
+  if (this->type_num() == Type::BOOLEAN) {
+    GTEST_SKIP() << "BOOLEAN is never dictionary-encoded";
+  }
+  for (auto [version, data_page_version, dictionary_encoding] :
+       {std::tuple{ParquetVersion::PARQUET_1_0, ParquetDataPageVersion::V1,
+                   Encoding::PLAIN_DICTIONARY},
+        std::tuple{ParquetVersion::PARQUET_2_6, ParquetDataPageVersion::V2,
+                   Encoding::RLE_DICTIONARY}}) {
+    this->GenerateData(kBenefitCheckRows);
+    this->RepeatValues(0, kBenefitCheckRows, /*distinct=*/10);
+    ASSERT_EQ(ExpectedPages(dictionary_encoding, 4, 0),
+              this->WriteDictionaryPages(/*benefit_check=*/true, kBenefitCheckRows, {},
+                                         version, data_page_version));
+  }
+}
+
+// Only the first page decides, whatever the later pages contain.
+TYPED_TEST(TestPrimitiveWriter, DictionaryBenefitCheckUsesOnlyTheFirstPage) {
+  if (this->type_num() == Type::BOOLEAN) {
+    GTEST_SKIP() << "BOOLEAN is never dictionary-encoded";
+  }
+  // Unique first page, then repetitive pages: PLAIN after the first page.
+  this->GenerateData(kBenefitCheckRows);
+  this->RepeatValues(1000, kBenefitCheckRows, /*distinct=*/10);
+  ASSERT_EQ(ExpectedPages(Encoding::RLE_DICTIONARY, 1, 3),
+            this->WriteDictionaryPages(/*benefit_check=*/true, kBenefitCheckRows));
+
+  // Repetitive first page, then unique pages: the dictionary is kept.
+  this->GenerateData(kBenefitCheckRows);
+  this->RepeatValues(0, 1000, /*distinct=*/10);
+  ASSERT_EQ(ExpectedPages(Encoding::RLE_DICTIONARY, 4, 0),
+            this->WriteDictionaryPages(/*benefit_check=*/true, kBenefitCheckRows));
+}
+
+// A column chunk that closes before its first page reaches a page limit is not checked.
+TYPED_TEST(TestPrimitiveWriter, DictionaryBenefitCheckSkipsChunkClosedWithOpenPage) {
+  if (this->type_num() == Type::BOOLEAN) {
+    GTEST_SKIP() << "BOOLEAN is never dictionary-encoded";
+  }
+  this->GenerateData(500);
+  ASSERT_EQ(ExpectedPages(Encoding::RLE_DICTIONARY, 1, 0),
+            this->WriteDictionaryPages(/*benefit_check=*/true, 500));
+}
+
+// The first page can also be sealed by the data page size limit.
+TYPED_TEST(TestPrimitiveWriter, DictionaryBenefitCheckAtPageSizeLimit) {
+  if (this->type_num() == Type::BOOLEAN) {
+    GTEST_SKIP() << "BOOLEAN is never dictionary-encoded";
+  }
+  this->GenerateData(kBenefitCheckRows);
+  auto pages = this->WriteDictionaryPages(
+      /*benefit_check=*/true, kBenefitCheckRows, {}, ParquetVersion::PARQUET_2_6,
+      ParquetDataPageVersion::V1, /*page_size=*/2048, /*max_rows_per_page=*/1 << 20);
+  ASSERT_GE(pages.size(), 2u);
+  ASSERT_EQ(Encoding::RLE_DICTIONARY, pages[0]);
+  for (size_t i = 1; i < pages.size(); i++) {
+    ASSERT_EQ(Encoding::PLAIN, pages[i]) << "page " << i;
+  }
+}
+
+// The dictionary size limit can switch to PLAIN while the first data page is still open.
+// That fallback seals the page with its dictionary, and the benefit check never runs.
+TYPED_TEST(TestPrimitiveWriter, DictionaryBenefitCheckAfterSizeLimitFallback) {
+  if (this->type_num() == Type::BOOLEAN) {
+    GTEST_SKIP() << "BOOLEAN is never dictionary-encoded";
+  }
+  // One page could hold every row, so only the size limit can end the first data page.
+  // It is reached after the first write batch (1,024 values).
+  for (bool benefit_check : {false, true}) {
+    this->GenerateData(kBenefitCheckRows);
+    ASSERT_EQ(ExpectedPages(Encoding::RLE_DICTIONARY, 1, 1),
+              this->WriteDictionaryPages(benefit_check, kBenefitCheckRows, {},
+                                         ParquetVersion::PARQUET_2_6,
+                                         ParquetDataPageVersion::V1, kDefaultDataPageSize,
+                                         /*max_rows_per_page=*/kBenefitCheckRows,
+                                         /*dictionary_pagesize_limit=*/64))
+        << "benefit_check=" << benefit_check;
+  }
+}
+
+// Nulls carry no PLAIN bytes. Unique values with every other row null still fall back.
+TYPED_TEST(TestPrimitiveWriter, DictionaryBenefitCheckWithNulls) {
+  if (this->type_num() == Type::BOOLEAN) {
+    GTEST_SKIP() << "BOOLEAN is never dictionary-encoded";
+  }
+  this->SetUpSchema(Repetition::OPTIONAL);
+  this->descr_ = this->schema_.Column(0);
+  std::vector<int16_t> def_levels(2 * kBenefitCheckRows);
+  for (size_t i = 0; i < def_levels.size(); i++) {
+    def_levels[i] = static_cast<int16_t>(i % 2);
+  }
+  this->GenerateData(kBenefitCheckRows);
+  ASSERT_EQ(ExpectedPages(Encoding::RLE_DICTIONARY, 1, 7),
+            this->WriteDictionaryPages(/*benefit_check=*/true, 2 * kBenefitCheckRows,
+                                       def_levels));
+}
+
+// A first page with only nulls has no PLAIN bytes, so the dictionary cannot be smaller
+// and the later pages are PLAIN, even when they repeat.
+TYPED_TEST(TestPrimitiveWriter, DictionaryBenefitCheckAllNullFirstPage) {
+  if (this->type_num() == Type::BOOLEAN) {
+    GTEST_SKIP() << "BOOLEAN is never dictionary-encoded";
+  }
+  this->SetUpSchema(Repetition::OPTIONAL);
+  this->descr_ = this->schema_.Column(0);
+  std::vector<int16_t> def_levels(kBenefitCheckRows, 1);
+  std::fill(def_levels.begin(), def_levels.begin() + 1000, 0);
+  this->GenerateData(kBenefitCheckRows - 1000);
+  this->RepeatValues(0, kBenefitCheckRows - 1000, /*distinct=*/10);
+  ASSERT_EQ(
+      ExpectedPages(Encoding::RLE_DICTIONARY, 1, 3),
+      this->WriteDictionaryPages(/*benefit_check=*/true, kBenefitCheckRows, def_levels));
+}
+
+// Returns the encoding of each data page of the first column chunk, in file order.
+std::vector<Encoding::type> DataPageEncodings(const std::shared_ptr<Buffer>& buffer) {
+  auto reader =
+      ParquetFileReader::Open(std::make_shared<::arrow::io::BufferReader>(buffer));
+  auto pages = reader->RowGroup(0)->GetColumnPageReader(0);
+  std::vector<Encoding::type> encodings;
+  while (auto page = pages->NextPage()) {
+    if (page->type() == PageType::DATA_PAGE || page->type() == PageType::DATA_PAGE_V2) {
+      encodings.push_back(static_cast<const DataPage&>(*page).encoding());
+    }
+  }
+  return encodings;
+}
+
+// Through the Arrow API: an ::arrow::DictionaryArray brings its own dictionary, which can
+// hold values outside the first page, so the check does not run. Content-defined chunking
+// also turns it off. The same values as a dense array, with or without nulls, fall back.
+TEST(TestDictionaryBenefitCheck, ArrowInput) {
+  std::string values = "[";
+  std::string indices = "[";
+  for (int i = 0; i < kBenefitCheckRows; i++) {
+    values += (i ? ",\"v" : "\"v") + std::to_string(i) + "\"";
+    indices += (i ? "," : "") + std::to_string(i);
+  }
+  values += "]";
+  indices += "]";
+  auto write = [&](const std::shared_ptr<::arrow::Array>& array,
+                   bool content_defined_chunking = false) {
+    WriterProperties::Builder builder;
+    builder.enable_dictionary()->enable_dictionary_benefit_check()->max_rows_per_page(
+        1000);
+    if (content_defined_chunking) {
+      builder.enable_content_defined_chunking();
+    }
+    auto properties = builder.build();
+    auto table = ::arrow::Table::Make(
+        ::arrow::schema({::arrow::field("v", array->type())}), {array});
+    auto sink = CreateOutputStream();
+    EXPECT_OK(parquet::arrow::WriteTable(*table, ::arrow::default_memory_pool(), sink,
+                                         kBenefitCheckRows, properties));
+    PARQUET_ASSIGN_OR_THROW(auto buffer, sink->Finish());
+    return DataPageEncodings(buffer);
+  };
+  auto dictionary_array = ::arrow::DictArrayFromJSON(
+      ::arrow::dictionary(::arrow::int32(), ::arrow::utf8()), indices, values);
+  ASSERT_EQ(ExpectedPages(Encoding::RLE_DICTIONARY, 4, 0), write(dictionary_array));
+  auto dense = ::arrow::ArrayFromJSON(::arrow::utf8(), values);
+  ASSERT_EQ(ExpectedPages(Encoding::RLE_DICTIONARY, 1, 3), write(dense));
+
+  auto chunked = write(dense, /*content_defined_chunking=*/true);
+  ASSERT_FALSE(chunked.empty());
+  for (size_t i = 0; i < chunked.size(); i++) {
+    ASSERT_EQ(Encoding::RLE_DICTIONARY, chunked[i]) << "page " << i;
+  }
+
+  // Every other row null: 500 unique values per 1,000-row page.
+  std::string nullable = "[";
+  for (int i = 0; i < kBenefitCheckRows; i++) {
+    nullable += (i ? "," : "") + (i % 2 ? std::to_string(i) : std::string("null"));
+  }
+  nullable += "]";
+  ASSERT_EQ(ExpectedPages(Encoding::RLE_DICTIONARY, 1, 3),
+            write(::arrow::ArrayFromJSON(::arrow::int64(), nullable)));
 }
 
 TYPED_TEST(TestPrimitiveWriter, DictionaryFallbackVersion2_0) {
