@@ -82,8 +82,9 @@ TEST(StringArrayAccessor, Test_CDataType_CHAR_NonAsciiSystemEncoding) {
   ASSERT_EQ(4, str_len_buffer[0]);
   EXPECT_EQ("\x8A\x9A\x9F\xA7", std::string(buffer.data(), 4));
 
-  ASSERT_EQ(1, str_len_buffer[1]);
-  EXPECT_EQ("?", std::string(buffer.data() + max_str_len, 1));
+  // Each UTF-16 surrogate of a character outside the BMP is replaced separately
+  ASSERT_EQ(2, str_len_buffer[1]);
+  EXPECT_EQ("??", std::string(buffer.data() + max_str_len, 2));
 }
 #endif
 
