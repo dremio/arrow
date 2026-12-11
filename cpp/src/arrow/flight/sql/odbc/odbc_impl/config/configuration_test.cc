@@ -74,6 +74,7 @@ void SetDialogKeys(Configuration& config) {
   config.Set(FlightSqlConnection::TRUSTED_CERTS, "/path/to/cert");
   config.Set(FlightSqlConnection::USE_SYSTEM_TRUST_STORE, "false");
   config.Set(FlightSqlConnection::DISABLE_CERTIFICATE_VERIFICATION, "false");
+  config.Set(FlightSqlConnection::CATALOG, "test_catalog");
 }
 
 void SetKeysWithoutDialogField(Configuration& config) {
