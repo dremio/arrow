@@ -186,6 +186,9 @@ void FlightSqlConnection::Connect(const ConnPropertyMap& properties,
     sql_client_.reset(new FlightSqlClient(std::move(flight_client)));
     closed_ = false;
 
+    // This must run after Authenticate(): it issues a SetSessionOptions RPC
+    // that needs both the auth token Authenticate() adds to call_options_ and
+    // sql_client_, which isn't created until just above.
     PopulateSessionOptions(properties);
 
     // Note: This should likely come from Flight instead of being from the
