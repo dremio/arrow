@@ -304,14 +304,13 @@ void FlightSqlConnection::PopulateSessionOptions(const ConnPropertyMap& properti
 
   if (!result.errors.empty()) {
     for (const auto& error : result.errors) {
-      diagnostics_.AddWarning(
-          "Failed to set session option " + error.first + ": " +
-              ToString(error.second.value),
-          "01000", ODBCErrorCodes_GENERAL_WARNING);
+      diagnostics_.AddWarning("Failed to set session option " + error.first + ": " +
+                                  ToString(error.second.value),
+                              "01000", ODBCErrorCodes_GENERAL_WARNING);
     }
-    throw DriverException(
-        "Cannot set session option for " + std::string(FlightSqlConnection::CATALOG) +
-        " = " + catalog_iterator->second + ". Check diagnostics for details.");
+    throw DriverException("Cannot set session option for " +
+                          std::string(FlightSqlConnection::CATALOG) + " = " +
+                          catalog_iterator->second + ". Check diagnostics for details.");
   }
 }
 
