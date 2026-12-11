@@ -1,0 +1,43 @@
+#!/bin/bash
+#
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# This file is a template. CMake generates the RPM post-install scriptlet from it
+# and embeds install/unix/install_odbc.sh and install/unix/install_odbc_ini.sh at
+# the @...@ placeholders below.
+
+set -euo pipefail
+
+lib_dir="/usr/lib64/arrow-odbc/lib"
+
+work_dir="$(mktemp -d)"
+trap 'rm -rf "${work_dir}"' EXIT
+
+cat > "${work_dir}/install_odbc.sh" <<'ARROW_ODBC_INSTALL_ODBC_SCRIPT'
+@INSTALL_ODBC_SCRIPT@
+ARROW_ODBC_INSTALL_ODBC_SCRIPT
+
+cat > "${work_dir}/install_odbc_ini.sh" <<'ARROW_ODBC_INSTALL_ODBC_INI_SCRIPT'
+@INSTALL_ODBC_INI_SCRIPT@
+ARROW_ODBC_INSTALL_ODBC_INI_SCRIPT
+
+# Register the ODBC driver in the system odbcinst.ini
+bash "${work_dir}/install_odbc.sh" "${lib_dir}/libarrow_flight_sql_odbc.so"
+
+# Register the sample system DSN
+bash "${work_dir}/install_odbc_ini.sh" /etc/odbc.ini
