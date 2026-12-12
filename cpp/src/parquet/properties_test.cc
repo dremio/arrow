@@ -71,6 +71,18 @@ TEST(TestWriterProperties, Basics) {
   ASSERT_FALSE(props->page_checksum_enabled());
 }
 
+TEST(TestWriterProperties, DictionaryFallbackCriteria) {
+  const auto criteria = [](const DictionaryFallbackMetrics&) noexcept { return false; };
+  WriterProperties::Builder builder;
+  EXPECT_EQ(builder.build()->dictionary_fallback_criteria(), nullptr);
+  auto properties = builder.dictionary_fallback_criteria(criteria)->build();
+  WriterProperties::Builder copy(*properties);
+  EXPECT_EQ(copy.build()->dictionary_fallback_criteria(), +criteria);
+  EXPECT_EQ(
+      copy.dictionary_fallback_criteria(nullptr)->build()->dictionary_fallback_criteria(),
+      nullptr);
+}
+
 TEST(TestWriterProperties, DefaultCompression) {
   std::shared_ptr<WriterProperties> props = WriterProperties::Builder().build();
 

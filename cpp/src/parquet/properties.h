@@ -374,6 +374,19 @@ struct PARQUET_EXPORT CdcOptions {
   int norm_level = 0;
 };
 
+/// Cumulative measurements for the dictionary-encoded values in one column chunk.
+/// Byte counts exclude levels, page headers and compression. Counts saturate at
+/// INT64_MAX.
+struct DictionaryFallbackMetrics {
+  /// Dictionary payload and encoded indices, using an upper bound for the indices
+  /// in the open page.
+  int64_t current_dictionary_encoded_bytes;
+  /// PLAIN bytes for the same non-null values, including BYTE_ARRAY length prefixes.
+  int64_t current_plain_value_bytes;
+};
+
+using DictionaryFallbackCriteria = bool (*)(const DictionaryFallbackMetrics&) noexcept;
+
 class PARQUET_EXPORT WriterProperties {
  public:
   class PARQUET_EXPORT Builder {
@@ -397,6 +410,7 @@ class PARQUET_EXPORT WriterProperties {
     explicit Builder(const WriterProperties& properties)
         : pool_(properties.memory_pool()),
           dictionary_pagesize_limit_(properties.dictionary_pagesize_limit()),
+          dictionary_fallback_criteria_(properties.dictionary_fallback_criteria()),
           write_batch_size_(properties.write_batch_size()),
           max_row_group_length_(properties.max_row_group_length()),
           pagesize_(properties.data_pagesize()),
@@ -491,6 +505,17 @@ class PARQUET_EXPORT WriterProperties {
     /// Specify the dictionary page size limit per row group. Default 1MB.
     Builder* dictionary_pagesize_limit(int64_t dictionary_psize_limit) {
       dictionary_pagesize_limit_ = dictionary_psize_limit;
+      return this;
+    }
+
+    /// Set a callback for early dictionary fallback to PLAIN. Arrow calls it after each
+    /// non-empty internal batch while building its own dictionary. A true result
+    /// requests a switch when the writer can close the page. The dictionary size limit
+    /// applies independently. The callback must be safe to call concurrently.
+    /// Defaults to nullptr. Direct DictionaryArray writes and content-defined chunking
+    /// bypass the callback.
+    Builder* dictionary_fallback_criteria(DictionaryFallbackCriteria criteria) {
+      dictionary_fallback_criteria_ = criteria;
       return this;
     }
 
@@ -914,12 +939,13 @@ class PARQUET_EXPORT WriterProperties {
       }
 
       return std::shared_ptr<WriterProperties>(new WriterProperties(
-          pool_, dictionary_pagesize_limit_, write_batch_size_, max_row_group_length_,
-          pagesize_, max_rows_per_page_, version_, created_by_, page_checksum_enabled_,
-          size_statistics_level_, std::move(file_encryption_properties_),
-          default_column_properties_, column_properties, data_page_version_,
-          store_decimal_as_integer_, std::move(sorting_columns_),
-          content_defined_chunking_enabled_, content_defined_chunking_options_));
+          pool_, dictionary_pagesize_limit_, dictionary_fallback_criteria_,
+          write_batch_size_, max_row_group_length_, pagesize_, max_rows_per_page_,
+          version_, created_by_, page_checksum_enabled_, size_statistics_level_,
+          std::move(file_encryption_properties_), default_column_properties_,
+          column_properties, data_page_version_, store_decimal_as_integer_,
+          std::move(sorting_columns_), content_defined_chunking_enabled_,
+          content_defined_chunking_options_));
     }
 
    private:
@@ -927,6 +953,7 @@ class PARQUET_EXPORT WriterProperties {
 
     MemoryPool* pool_;
     int64_t dictionary_pagesize_limit_;
+    DictionaryFallbackCriteria dictionary_fallback_criteria_ = nullptr;
     int64_t write_batch_size_;
     int64_t max_row_group_length_;
     int64_t pagesize_;
@@ -960,6 +987,10 @@ class PARQUET_EXPORT WriterProperties {
   inline MemoryPool* memory_pool() const { return pool_; }
 
   inline int64_t dictionary_pagesize_limit() const { return dictionary_pagesize_limit_; }
+
+  DictionaryFallbackCriteria dictionary_fallback_criteria() const {
+    return dictionary_fallback_criteria_;
+  }
 
   inline int64_t write_batch_size() const { return write_batch_size_; }
 
@@ -1093,7 +1124,8 @@ class PARQUET_EXPORT WriterProperties {
 
  private:
   explicit WriterProperties(
-      MemoryPool* pool, int64_t dictionary_pagesize_limit, int64_t write_batch_size,
+      MemoryPool* pool, int64_t dictionary_pagesize_limit,
+      DictionaryFallbackCriteria dictionary_fallback_criteria, int64_t write_batch_size,
       int64_t max_row_group_length, int64_t pagesize, int64_t max_rows_per_page,
       ParquetVersion::type version, const std::string& created_by,
       bool page_write_checksum_enabled, SizeStatisticsLevel size_statistics_level,
@@ -1105,6 +1137,7 @@ class PARQUET_EXPORT WriterProperties {
       CdcOptions content_defined_chunking_options)
       : pool_(pool),
         dictionary_pagesize_limit_(dictionary_pagesize_limit),
+        dictionary_fallback_criteria_(dictionary_fallback_criteria),
         write_batch_size_(write_batch_size),
         max_row_group_length_(max_row_group_length),
         pagesize_(pagesize),
@@ -1124,6 +1157,7 @@ class PARQUET_EXPORT WriterProperties {
 
   MemoryPool* pool_;
   int64_t dictionary_pagesize_limit_;
+  DictionaryFallbackCriteria dictionary_fallback_criteria_;
   int64_t write_batch_size_;
   int64_t max_row_group_length_;
   int64_t pagesize_;

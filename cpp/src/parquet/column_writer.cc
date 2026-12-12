@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <memory>
 #include <span>
@@ -809,7 +810,7 @@ class ColumnWriterImpl {
 
   // Adds Data Pages to an in memory buffer in dictionary encoding mode
   // Serializes the Data Pages in other encoding modes
-  void AddDataPage();
+  int64_t AddDataPage();
 
   void BuildDataPageV1(int64_t definition_levels_rle_size,
                        int64_t repetition_levels_rle_size, int64_t uncompressed_size,
@@ -962,7 +963,7 @@ int64_t ColumnWriterImpl::RleEncodeLevels(const void* src_buffer,
   return level_encoder_.len() + prefix_size;
 }
 
-void ColumnWriterImpl::AddDataPage() {
+int64_t ColumnWriterImpl::AddDataPage() {
   int64_t definition_levels_rle_size = 0;
   int64_t repetition_levels_rle_size = 0;
 
@@ -998,6 +999,7 @@ void ColumnWriterImpl::AddDataPage() {
   num_buffered_encoded_values_ = 0;
   num_buffered_rows_ = 0;
   num_buffered_nulls_ = 0;
+  return values->size();
 }
 
 void ColumnWriterImpl::BuildDataPageV1(int64_t definition_levels_rle_size,
@@ -1253,6 +1255,14 @@ inline void DoInBatches(const int16_t* def_levels, const int16_t* rep_levels,
 
 namespace {
 
+int64_t SaturatingAdd(int64_t left, int64_t right) {
+  int64_t sum;
+  if (::arrow::internal::AddWithOverflow(left, right, &sum)) {
+    return std::numeric_limits<int64_t>::max();
+  }
+  return sum;
+}
+
 bool DictionaryDirectWriteSupported(const ::arrow::Array& array) {
   DCHECK_EQ(array.type_id(), ::arrow::Type::DICTIONARY);
   const ::arrow::DictionaryType& dict_type =
@@ -1287,7 +1297,10 @@ class TypedColumnWriterImpl : public ColumnWriterImpl,
                         BloomFilter* bloom_filter,
                         internal::ContentDefinedChunker* content_defined_chunker)
       : ColumnWriterImpl(metadata, std::move(pager), use_dictionary, encoding, properties,
-                         content_defined_chunker) {
+                         content_defined_chunker),
+        dictionary_fallback_criteria_(use_dictionary && content_defined_chunker == nullptr
+                                          ? properties->dictionary_fallback_criteria()
+                                          : nullptr) {
     current_encoder_ = MakeEncoder(ParquetType::type_num, encoding, use_dictionary,
                                    descr_, properties->memory_pool());
     // We have to dynamic_cast as some compilers don't want to static_cast
@@ -1361,7 +1374,7 @@ class TypedColumnWriterImpl : public ColumnWriterImpl,
 
       // Dictionary size checked separately from data page size since we
       // circumvent this check when writing ::arrow::DictionaryArray directly
-      CheckDictionarySizeLimit();
+      CheckDictionaryFallback(batch_size, check_page);
     };
     DoInBatches(def_levels, rep_levels, num_values, properties_->write_batch_size(),
                 properties_->max_rows_per_page(), pages_change_on_record_boundaries(),
@@ -1413,7 +1426,7 @@ class TypedColumnWriterImpl : public ColumnWriterImpl,
 
       // Dictionary size checked separately from data page size since we
       // circumvent this check when writing ::arrow::DictionaryArray directly
-      CheckDictionarySizeLimit();
+      CheckDictionaryFallback(batch_size, check_page);
     };
     DoInBatches(def_levels, rep_levels, num_values, properties_->write_batch_size(),
                 properties_->max_rows_per_page(), pages_change_on_record_boundaries(),
@@ -1661,6 +1674,11 @@ class TypedColumnWriterImpl : public ColumnWriterImpl,
   std::unique_ptr<BloomFilterWriter> bloom_filter_writer_;
   bool pages_change_on_record_boundaries_;
 
+  DictionaryFallbackCriteria dictionary_fallback_criteria_;
+  int64_t sealed_dictionary_index_bytes_ = 0;
+  int64_t dictionary_plain_value_bytes_ = 0;
+  bool fallback_pending_ = false;
+
   // If writing a sequence of ::arrow::DictionaryArray to the writer, we keep the
   // dictionary passed to DictEncoder<T>::PutDictionary so we can check
   // subsequent array chunks to see either if materialization is required (in
@@ -1822,14 +1840,43 @@ class TypedColumnWriterImpl : public ColumnWriterImpl,
                descr_->max_repetition_level());
   }
 
-  // Update the unencoded data bytes for ByteArray only per the specification.
-  void UpdateUnencodedDataBytes() const {
+  void UpdateValueSizes(int64_t num_non_null) {
+    int64_t payload_bytes = 0;
     if constexpr (std::is_same_v<T, ByteArray>) {
-      if (page_size_statistics_ != nullptr) {
-        page_size_statistics_->IncrementUnencodedByteArrayDataBytes(
-            current_encoder_->ReportUnencodedDataBytes());
+      if (page_size_statistics_ != nullptr || dictionary_fallback_criteria_ != nullptr) {
+        payload_bytes = current_encoder_->ReportUnencodedDataBytes();
+        if (page_size_statistics_ != nullptr) {
+          page_size_statistics_->IncrementUnencodedByteArrayDataBytes(payload_bytes);
+        }
       }
     }
+    if (dictionary_fallback_criteria_ == nullptr) {
+      return;
+    }
+
+    int64_t value_width = sizeof(T);
+    if constexpr (std::is_same_v<T, ByteArray>) {
+      value_width = sizeof(int32_t);
+    } else if constexpr (std::is_same_v<T, FixedLenByteArray>) {
+      value_width = descr_->type_length();
+    }
+    int64_t batch_plain_bytes;
+    if (::arrow::internal::MultiplyWithOverflow(num_non_null, value_width,
+                                                &batch_plain_bytes)) {
+      batch_plain_bytes = std::numeric_limits<int64_t>::max();
+    }
+    dictionary_plain_value_bytes_ = SaturatingAdd(
+        dictionary_plain_value_bytes_, SaturatingAdd(batch_plain_bytes, payload_bytes));
+  }
+
+  DictionaryFallbackMetrics CollectDictionaryFallbackMetrics(
+      int64_t dictionary_bytes) const {
+    int64_t index_bytes = sealed_dictionary_index_bytes_;
+    if (num_buffered_values_ != 0) {
+      index_bytes =
+          SaturatingAdd(index_bytes, current_dict_encoder_->EncodedIndexSizeUpperBound());
+    }
+    return {SaturatingAdd(dictionary_bytes, index_bytes), dictionary_plain_value_bytes_};
   }
 
   void CommitWriteAndCheckPageLimit(int64_t num_levels, int64_t num_values,
@@ -1841,7 +1888,11 @@ class TypedColumnWriterImpl : public ColumnWriterImpl,
     if (check_page_limit &&
         (current_encoder_->EstimatedDataEncodedSize() >= properties_->data_pagesize() ||
          num_buffered_rows_ >= properties_->max_rows_per_page())) {
-      AddDataPage();
+      const int64_t encoded_value_bytes = AddDataPage();
+      if (dictionary_fallback_criteria_ != nullptr) {
+        sealed_dictionary_index_bytes_ =
+            SaturatingAdd(sealed_dictionary_index_bytes_, encoded_value_bytes);
+      }
     }
   }
 
@@ -1851,6 +1902,7 @@ class TypedColumnWriterImpl : public ColumnWriterImpl,
       // Serialize the buffered Dictionary Indices
       FlushBufferedDataPages();
       fallback_ = true;
+      dictionary_fallback_criteria_ = nullptr;
       // Only PLAIN encoding is supported for fallback
       current_encoder_ = MakeEncoder(ParquetType::type_num, Encoding::PLAIN, false,
                                      descr_, properties_->memory_pool());
@@ -1860,21 +1912,19 @@ class TypedColumnWriterImpl : public ColumnWriterImpl,
     }
   }
 
-  // Checks if the Dictionary Page size limit is reached
-  // If the limit is reached, the Dictionary and Data Pages are serialized
-  // The encoding is switched to PLAIN
-  //
-  // Only one Dictionary Page is written.
-  // Fallback to PLAIN if dictionary page limit is reached.
-  void CheckDictionarySizeLimit() {
+  void CheckDictionaryFallback(int64_t batch_size, bool at_page_boundary) {
     if (!has_dictionary_ || fallback_) {
-      // Either not using dictionary encoding, or we have already fallen back
-      // to PLAIN encoding because the size threshold was reached
       return;
     }
 
-    if (current_dict_encoder_->dict_encoded_size() >=
-        properties_->dictionary_pagesize_limit()) {
+    const int64_t dictionary_bytes = current_dict_encoder_->dict_encoded_size();
+    if (dictionary_fallback_criteria_ != nullptr && batch_size != 0) {
+      const auto metrics = CollectDictionaryFallbackMetrics(dictionary_bytes);
+      fallback_pending_ = dictionary_fallback_criteria_(metrics) || fallback_pending_;
+    }
+
+    if (dictionary_bytes >= properties_->dictionary_pagesize_limit() ||
+        (fallback_pending_ && at_page_boundary)) {
       FallbackToPlainEncoding();
     }
   }
@@ -1885,7 +1935,7 @@ class TypedColumnWriterImpl : public ColumnWriterImpl,
       page_statistics_->Update(values, num_values, num_nulls);
     }
 
-    UpdateUnencodedDataBytes();
+    UpdateValueSizes(num_values);
 
     if constexpr (std::is_same<T, ByteArray>::value) {
       if (chunk_geospatial_statistics_ != nullptr) {
@@ -1931,7 +1981,7 @@ class TypedColumnWriterImpl : public ColumnWriterImpl,
                                      num_spaced_values, num_values, num_nulls);
     }
 
-    UpdateUnencodedDataBytes();
+    UpdateValueSizes(num_values);
 
     if constexpr (std::is_same<T, ByteArray>::value) {
       if (chunk_geospatial_statistics_ != nullptr) {
@@ -1981,6 +2031,8 @@ Status TypedColumnWriterImpl<ParquetType>::WriteArrowDictionary(
   }
 
   auto dict_encoder = dynamic_cast<DictEncoder<ParquetType>*>(current_encoder_.get());
+  // The input dictionary can contain values that have not been written to a page.
+  dictionary_fallback_criteria_ = nullptr;
   const auto& data = checked_cast<const ::arrow::DictionaryArray&>(array);
   std::shared_ptr<::arrow::Array> dictionary = data.dictionary();
   std::shared_ptr<::arrow::Array> indices = data.indices();
@@ -2049,7 +2101,7 @@ Status TypedColumnWriterImpl<ParquetType>::WriteArrowDictionary(
         MaybeReplaceValidity(writeable_indices, null_count, ctx->memory_pool));
     dict_encoder->PutIndices(*writeable_indices);
     // Update unencoded byte array data size to size statistics
-    UpdateUnencodedDataBytes();
+    UpdateValueSizes(0);
     const int64_t parquet_null_count = batch_size - batch_num_values;
     CommitWriteAndCheckPageLimit(batch_size, batch_num_values, parquet_null_count,
                                  check_page);
@@ -2522,7 +2574,7 @@ Status TypedColumnWriterImpl<ByteArrayType>::WriteArrowDense(
       page_statistics_->IncrementNumValues(non_null);
     }
 
-    UpdateUnencodedDataBytes();
+    UpdateValueSizes(non_null);
 
     if (chunk_geospatial_statistics_ != nullptr) {
       chunk_geospatial_statistics_->Update(*data_slice);
@@ -2534,7 +2586,7 @@ Status TypedColumnWriterImpl<ByteArrayType>::WriteArrowDense(
 
     CommitWriteAndCheckPageLimit(batch_size, batch_num_values, batch_size - non_null,
                                  check_page);
-    CheckDictionarySizeLimit();
+    CheckDictionaryFallback(batch_size, check_page);
     value_offset += batch_num_spaced_values;
   };
 
