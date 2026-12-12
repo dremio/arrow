@@ -62,3 +62,4 @@ useWideChar   = true
 | `stringColumnLength` | Maximum length of a string column. Some apps may require a lower length. | `NONE` |
 | `useWideChar` | Setting to determine if wide characters should be used. Important for Unicode applications. | `true` on Windows, `false` on macOS & Linux |
 | `chunkBufferCapacity` | Capacity of a chunk buffer. Larger values will improve throughput at the cost of increased memory usage. | 5 |
+| `catalog` | The project/catalog to connect to, sent to the server as the `catalog` session option. | `NONE` |
