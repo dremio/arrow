@@ -6060,6 +6060,194 @@ TEST(TestArrowReadWrite, WriteRecordBatchNotProduceEmptyRowGroup) {
   }
 }
 
+TEST(TestArrowReadWrite, RowGroupByteTargetSplitsSlicedNestedBatches) {
+  auto schema = ::arrow::schema(
+      {::arrow::field("id", ::arrow::int64()),
+       ::arrow::field("values",
+                      ::arrow::list(::arrow::field("element", ::arrow::int32())))});
+  auto batch = ::arrow::RecordBatchFromJSON(schema, R"([
+    [-1, []], [1, [1, 2]], [2, [3, 4]], [3, [5, 6]],
+    [4, [7, 8]], [5, [9, 10]], [6, [11, 12]], [-1, []]
+  ])")
+                   ->Slice(1, 6);
+  for (bool threaded : {false, true}) {
+    for (bool one_batch : {false, true}) {
+      auto sink = CreateOutputStream();
+      auto props = ArrowWriterProperties::Builder().set_use_threads(threaded)->build();
+      ASSERT_OK_AND_ASSIGN(auto writer,
+                           FileWriter::Open(*schema, default_memory_pool(), sink,
+                                            default_writer_properties(), props));
+      ASSERT_OK(writer->SetRowGroupSizeTarget(32));
+      if (one_batch) {
+        ASSERT_OK(writer->WriteRecordBatch(*batch));
+      } else {
+        ASSERT_OK(writer->WriteRecordBatch(*batch->Slice(0, 1)));
+        ASSERT_OK(writer->WriteRecordBatch(*batch->Slice(1, 4)));
+        ASSERT_OK(writer->WriteRecordBatch(*batch->Slice(5)));
+      }
+      ASSERT_OK(writer->WriteRecordBatch(*batch->Slice(0, 0)));
+      ASSERT_OK(writer->Close());
+      ASSERT_EQ(3, writer->metadata()->num_row_groups());
+      for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(2, writer->metadata()->RowGroup(i)->num_rows());
+      }
+      ASSERT_OK_AND_ASSIGN(auto buffer, sink->Finish());
+      ASSERT_OK_AND_ASSIGN(auto reader, OpenFile(std::make_shared<BufferReader>(buffer),
+                                                 default_memory_pool()));
+      ASSERT_OK_AND_ASSIGN(auto table, reader->ReadTable());
+      ASSERT_OK_AND_ASSIGN(auto result, table->CombineChunksToBatch());
+      ::arrow::AssertBatchesEqual(*batch, *result);
+    }
+  }
+}
+
+TEST(TestArrowReadWrite, RowGroupByteTargetStopsAtOneBoundary) {
+  auto schema = ::arrow::schema({::arrow::field("id", ::arrow::int64())});
+  auto batch = ::arrow::RecordBatchFromJSON(schema, "[[0],[1],[2],[3],[4],[5],[6],[7]]");
+  auto sink = CreateOutputStream();
+  auto props =
+      WriterProperties::Builder().disable_dictionary()->max_row_group_length(3)->build();
+  ASSERT_OK_AND_ASSIGN(auto writer,
+                       FileWriter::Open(*schema, default_memory_pool(), sink, props));
+  ASSERT_RAISES(Invalid, writer->SetRowGroupSizeTarget(-1));
+  ASSERT_RAISES(Invalid, writer->SetRowGroupSizeTarget(16, 0));
+  ASSERT_OK(writer->SetRowGroupSizeTarget(16));
+
+  ASSERT_OK_AND_ASSIGN(auto empty,
+                       writer->WriteRecordBatchToRowGroup(*batch->Slice(0, 0)));
+  EXPECT_EQ(0, empty.rows_written);
+  EXPECT_FALSE(empty.row_group_complete);
+  ASSERT_OK_AND_ASSIGN(auto partial,
+                       writer->WriteRecordBatchToRowGroup(*batch->Slice(0, 1)));
+  EXPECT_EQ(1, partial.rows_written);
+  EXPECT_FALSE(partial.row_group_complete);
+  ASSERT_OK(writer->SetRowGroupSizeTarget(16));
+  ASSERT_RAISES(Invalid, writer->SetRowGroupSizeTarget(8));
+  ASSERT_RAISES(Invalid, writer->SetRowGroupSizeTarget(16, 2));
+  ASSERT_OK_AND_ASSIGN(auto before_flush, sink->Tell());
+  ASSERT_OK_AND_ASSIGN(auto first, writer->WriteRecordBatchToRowGroup(*batch->Slice(1)));
+  EXPECT_EQ(1, first.rows_written);
+  EXPECT_TRUE(first.row_group_complete);
+  ASSERT_OK_AND_ASSIGN(auto after_flush, sink->Tell());
+  EXPECT_GT(after_flush, before_flush);
+
+  // An individual row larger than the target is written once, including at end of input.
+  ASSERT_OK(writer->SetRowGroupSizeTarget(1));
+  ASSERT_OK_AND_ASSIGN(auto exact,
+                       writer->WriteRecordBatchToRowGroup(*batch->Slice(2, 1)));
+  EXPECT_EQ(1, exact.rows_written);
+  EXPECT_TRUE(exact.row_group_complete);
+  // The hard row cap always wins over a larger minimum for the byte check.
+  ASSERT_OK(writer->SetRowGroupSizeTarget(1, 100));
+  ASSERT_OK_AND_ASSIGN(auto capped, writer->WriteRecordBatchToRowGroup(*batch->Slice(3)));
+  EXPECT_EQ(3, capped.rows_written);
+  EXPECT_TRUE(capped.row_group_complete);
+  ASSERT_OK(writer->SetRowGroupSizeTarget(0));
+  ASSERT_OK_AND_ASSIGN(auto last, writer->WriteRecordBatchToRowGroup(*batch->Slice(6)));
+  EXPECT_EQ(2, last.rows_written);
+  EXPECT_FALSE(last.row_group_complete);
+  ASSERT_OK(writer->Close());
+  ASSERT_EQ(4, writer->metadata()->num_row_groups());
+  EXPECT_EQ(2, writer->metadata()->RowGroup(0)->num_rows());
+  EXPECT_EQ(1, writer->metadata()->RowGroup(1)->num_rows());
+  EXPECT_EQ(3, writer->metadata()->RowGroup(2)->num_rows());
+  EXPECT_EQ(2, writer->metadata()->RowGroup(3)->num_rows());
+  ASSERT_RAISES(Invalid, writer->SetRowGroupSizeTarget(0));
+  ASSERT_RAISES(Invalid, writer->WriteRecordBatchToRowGroup(*batch));
+}
+
+TEST(TestArrowReadWrite, RowGroupByteTargetCountsDictionaryValuesAndNulls) {
+  auto type = ::arrow::dictionary(::arrow::int8(), ::arrow::utf8());
+  auto values = ::arrow::DictArrayFromJSON(type, "[0, null, 0, 1, 1]",
+                                           R"(["abcd", "abcdefghijk"])");
+  auto schema = ::arrow::schema({::arrow::field("values", type)});
+  auto batch = ::arrow::RecordBatch::Make(schema, values->length(), {values});
+  for (auto stats :
+       {SizeStatisticsLevel::None, SizeStatisticsLevel::PageAndColumnChunk}) {
+    // Check every row to observe the exact number of bytes charged for the null.
+    auto props = WriterProperties::Builder()
+                     .write_batch_size(1)
+                     ->set_size_statistics_level(stats)
+                     ->build();
+    ASSERT_OK_AND_ASSIGN(auto writer, FileWriter::Open(*schema, default_memory_pool(),
+                                                       CreateOutputStream(), props));
+    ASSERT_OK(writer->SetRowGroupSizeTarget(16));
+    ASSERT_OK(writer->WriteRecordBatch(*batch));
+    ASSERT_OK(writer->Close());
+    // Two occurrences of "abcd" cost 2 * (4 + 4). A null costs zero.
+    // Each "abcdefghijk" costs 15, so both belong to the second group.
+    ASSERT_EQ(2, writer->metadata()->num_row_groups());
+    EXPECT_EQ(3, writer->metadata()->RowGroup(0)->num_rows());
+    EXPECT_EQ(2, writer->metadata()->RowGroup(1)->num_rows());
+  }
+}
+
+TEST(TestArrowReadWrite, RowGroupByteTargetBoundsProbesAfterNulls) {
+  auto schema = ::arrow::schema({::arrow::field("value", ::arrow::utf8())});
+  auto batch = ::arrow::RecordBatchFromJSON(schema, R"([
+    [null], [null], [null], [null], ["a long value already larger than the target"],
+    ["x"], ["y"], ["z"], ["p"], ["q"], ["r"], ["s"]
+  ])");
+  auto props = WriterProperties::Builder().write_batch_size(3)->build();
+  ASSERT_OK_AND_ASSIGN(auto writer, FileWriter::Open(*schema, default_memory_pool(),
+                                                     CreateOutputStream(), props));
+  ASSERT_OK(writer->SetRowGroupSizeTarget(16));
+  ASSERT_OK_AND_ASSIGN(auto first, writer->WriteRecordBatchToRowGroup(*batch));
+  EXPECT_TRUE(first.row_group_complete);
+  EXPECT_GE(first.rows_written, 5);
+  EXPECT_LE(first.rows_written, 7);
+  ASSERT_OK(writer->WriteRecordBatch(*batch->Slice(first.rows_written)));
+  ASSERT_OK(writer->Close());
+  EXPECT_EQ(batch->num_rows(), writer->metadata()->num_rows());
+}
+
+TEST(TestArrowReadWrite, RowGroupByteTargetAccountsForPagesAndDictionaryFallback) {
+  auto root = GroupNode::Make(
+      "schema", Repetition::REQUIRED,
+      {PrimitiveNode::Make("values", Repetition::REQUIRED, Type::BYTE_ARRAY)});
+  for (auto stats :
+       {SizeStatisticsLevel::None, SizeStatisticsLevel::PageAndColumnChunk}) {
+    for (auto version : {ParquetDataPageVersion::V1, ParquetDataPageVersion::V2}) {
+      WriterProperties::Builder builder;
+      builder.set_size_statistics_level(stats)
+          ->data_page_version(version)
+          ->max_rows_per_page(3)
+          ->dictionary_pagesize_limit(16);
+#ifdef ARROW_WITH_SNAPPY
+      builder.compression(Compression::SNAPPY);
+#endif
+      auto props = builder.build();
+      auto writer = ParquetFileWriter::Open(
+          CreateOutputStream(), std::static_pointer_cast<GroupNode>(root), props);
+      auto group = writer->AppendBufferedRowGroup();
+      auto col = static_cast<ByteArrayWriter*>(group->column(0));
+      EXPECT_EQ(0, group->estimated_buffered_size_for_target());
+      ByteArray value("abcd");
+      col->WriteBatch(1, nullptr, nullptr, &value);
+      EXPECT_EQ(8, group->estimated_buffered_size_for_target());
+      col->WriteBatch(1, nullptr, nullptr, &value);
+      EXPECT_EQ(16, group->estimated_buffered_size_for_target());
+      col->WriteBatch(1, nullptr, nullptr, &value);
+      // Buffered encoded pages include their estimated headers. The open page is empty.
+      EXPECT_GT(col->total_compressed_bytes(), 0);
+      EXPECT_EQ(col->total_compressed_bytes(),
+                group->estimated_buffered_size_for_target());
+      ByteArray distinct("longer dictionary entry");
+      col->WriteBatch(1, nullptr, nullptr, &distinct);
+      // Falling back serializes the dictionary and buffered data pages once.
+      EXPECT_EQ(0, col->total_compressed_bytes());
+      const auto written = col->total_compressed_bytes_written();
+      EXPECT_GT(written, 0);
+      EXPECT_EQ(written, group->estimated_buffered_size_for_target());
+      col->WriteBatch(1, nullptr, nullptr, &value);
+      EXPECT_EQ(written + 8, group->estimated_buffered_size_for_target());
+      group->Close();
+      EXPECT_EQ(0, group->estimated_buffered_size_for_target());
+      writer->Close();
+    }
+  }
+}
+
 TEST(TestArrowReadWrite, MultithreadedWrite) {
   const int num_columns = 20;
   const int num_rows = 1000;
