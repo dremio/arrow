@@ -203,6 +203,7 @@ void FlightSqlConnection::PopulateMetadataSettings(
     const Connection::ConnPropertyMap& conn_property_map) {
   metadata_settings_.string_column_length = GetStringColumnLength(conn_property_map);
   metadata_settings_.use_wide_char = GetUseWideChar(conn_property_map);
+  metadata_settings_.use_macos_encoding = GetUseMacOSEncoding(conn_property_map);
   metadata_settings_.chunk_buffer_capacity = GetChunkBufferCapacity(conn_property_map);
 }
 

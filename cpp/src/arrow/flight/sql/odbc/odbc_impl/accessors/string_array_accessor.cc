@@ -63,8 +63,11 @@ inline RowStatus MoveSingleCellToCharBuffer(
 #if defined(_WIN32) || defined(__APPLE__)
     std::string& clocale_str,
 #endif
-    ColumnBinding* binding, StringArray* array, int64_t arrow_row, int64_t i,
-    int64_t& value_offset, bool update_value_offset, Diagnostics& diagnostics) {
+    // GH-56065 enable metadata_settings on macOS only for `useMacOSEncoding`.
+    // Currently metadata_settings is ignored on Windows and Linux
+    [[maybe_unused]] const MetadataSettings& metadata_settings, ColumnBinding* binding,
+    StringArray* array, int64_t arrow_row, int64_t i, int64_t& value_offset,
+    bool update_value_offset, Diagnostics& diagnostics) {
   RowStatus result = RowStatus_SUCCESS;
 
   // Arrow strings come as UTF-8
@@ -82,16 +85,22 @@ inline RowStatus MoveSingleCellToCharBuffer(
     size_in_bytes = buffer.size();
   } else {
 #if defined(_WIN32) || defined(__APPLE__)
-    // Convert to C locale string
-    if (last_retrieved_arrow_row != arrow_row) {
-      clocale_str = Utf8ToCLocale(raw_value, raw_value_length);
-      last_retrieved_arrow_row = arrow_row;
+    bool convert_to_clocale = true;
+#  if defined(__APPLE__)
+    convert_to_clocale = metadata_settings.use_macos_encoding;
+#  endif
+    if (convert_to_clocale) {
+      // Convert to C locale string
+      if (last_retrieved_arrow_row != arrow_row) {
+        clocale_str = Utf8ToCLocale(raw_value, raw_value_length);
+        last_retrieved_arrow_row = arrow_row;
+      }
+      value = clocale_str.data();
+      size_in_bytes = clocale_str.size();
+    } else {
+      value = raw_value;
+      size_in_bytes = raw_value_length;
     }
-    const char* clocale_data = clocale_str.data();
-    size_t clocale_length = clocale_str.size();
-
-    value = clocale_data;
-    size_in_bytes = clocale_length;
 #else
     value = raw_value;
     size_in_bytes = raw_value_length;
@@ -151,7 +160,8 @@ RowStatus StringArrayFlightSqlAccessor<TARGET_TYPE, CHAR_TYPE>::MoveSingleCellIm
 #if defined(_WIN32) || defined(__APPLE__)
                                                clocale_str_,
 #endif
-                                               binding, this->GetArray(), arrow_row, i,
+                                               this->metadata_settings(), binding,
+                                               this->GetArray(), arrow_row, i,
                                                value_offset, update_value_offset,
                                                diagnostics);
 }

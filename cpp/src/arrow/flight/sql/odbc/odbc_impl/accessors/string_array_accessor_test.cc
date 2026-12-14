@@ -68,6 +68,9 @@ TEST(StringArrayAccessor, Test_CDataType_CHAR_NonAsciiSystemEncoding) {
   ArrayFromVector<StringType, std::string>(values, &array);
 
   StringArrayFlightSqlAccessor<CDataType_CHAR, char> accessor(array.get());
+  MetadataSettings metadata_settings{};
+  metadata_settings.use_macos_encoding = true;
+  accessor.SetMetadataSettings(&metadata_settings);
 
   size_t max_str_len = 64;
   std::vector<char> buffer(values.size() * max_str_len);
@@ -88,6 +91,34 @@ TEST(StringArrayAccessor, Test_CDataType_CHAR_NonAsciiSystemEncoding) {
   // Each UTF-16 surrogate of a character outside the BMP is replaced separately
   ASSERT_EQ(2, str_len_buffer[1]);
   EXPECT_EQ("??", std::string(buffer.data() + max_str_len, 2));
+}
+
+TEST(StringArrayAccessor, Test_CDataType_CHAR_Utf8ByDefaultOnMacOS) {
+  // "äöüß" and "😀"
+  std::vector<std::string> values = {"\xC3\xA4\xC3\xB6\xC3\xBC\xC3\x9F",
+                                     "\xF0\x9F\x98\x80"};
+  std::shared_ptr<Array> array;
+  ArrayFromVector<StringType, std::string>(values, &array);
+
+  StringArrayFlightSqlAccessor<CDataType_CHAR, char> accessor(array.get());
+
+  size_t max_str_len = 64;
+  std::vector<char> buffer(values.size() * max_str_len);
+  std::vector<ssize_t> str_len_buffer(values.size());
+
+  ColumnBinding binding(CDataType_CHAR, 0, 0, buffer.data(), max_str_len,
+                        str_len_buffer.data());
+
+  int64_t value_offset = 0;
+  Diagnostics diagnostics("Foo", "Foo", OdbcVersion::V_3);
+  ASSERT_EQ(values.size(),
+            accessor.GetColumnarData(&binding, 0, values.size(), value_offset, false,
+                                     diagnostics, nullptr));
+
+  for (size_t i = 0; i < values.size(); ++i) {
+    ASSERT_EQ(values[i].size(), static_cast<size_t>(str_len_buffer[i]));
+    EXPECT_EQ(values[i], std::string(buffer.data() + i * max_str_len, values[i].size()));
+  }
 }
 #endif
 
@@ -122,7 +153,8 @@ TEST(StringArrayAccessor, Test_CDataType_CHAR_NonAsciiSystemCodePage) {
   ASSERT_EQ(4, str_len_buffer[0]);
   EXPECT_EQ("\xE4\xF6\xFC\xDF", std::string(buffer.data(), 4));
 
-  // "😀" is not representable in Windows-1252
+  // "😀" is not representable in Windows-1252. The conversion drops such characters
+  // without substituting `?`, so the result is empty.
   const ssize_t emoji_length = str_len_buffer[1];
   std::string emoji_hex;
   for (ssize_t i = 0; i < emoji_length; ++i) {
