@@ -973,13 +973,46 @@ TEST_F(TestHash, TestMD5Varlen) {
 }
 
 TEST_F(TestHash, TestCryptoHashesOfNullAreNull) {
-  auto field_a = field("a", utf8());
-  auto field_b = field("b", arrow::binary());
-  auto field_c = field("c", int32());
-  auto field_d = field("d", float64());
+  // The first row is null in every column, the second row is valid.
+  auto validity_array = {false, true};
   auto decimal_5_2 = arrow::decimal128(5, 2);
-  auto field_e = field("e", decimal_5_2);
-  auto schema = arrow::schema({field_a, field_b, field_c, field_d, field_e});
+  const std::vector<std::pair<std::shared_ptr<arrow::Field>, ArrayPtr>> inputs = {
+      {field("boolean", arrow::boolean()),
+       MakeArrowArrayBool({true, false}, validity_array)},
+      {field("int8", arrow::int8()), MakeArrowArrayInt8({1, 2}, validity_array)},
+      {field("int16", arrow::int16()), MakeArrowArrayInt16({1, 2}, validity_array)},
+      {field("int32", int32()), MakeArrowArrayInt32({1, 2}, validity_array)},
+      {field("int64", int64()), MakeArrowArrayInt64({1, 2}, validity_array)},
+      {field("uint8", arrow::uint8()), MakeArrowArrayUint8({1, 2}, validity_array)},
+      {field("uint16", arrow::uint16()), MakeArrowArrayUint16({1, 2}, validity_array)},
+      {field("uint32", arrow::uint32()), MakeArrowArrayUint32({1, 2}, validity_array)},
+      {field("uint64", arrow::uint64()), MakeArrowArrayUint64({1, 2}, validity_array)},
+      {field("float32", float32()), MakeArrowArrayFloat32({1.0, 2.0}, validity_array)},
+      {field("float64", float64()), MakeArrowArrayFloat64({1.0, 2.0}, validity_array)},
+      {field("date32", arrow::date32()),
+       MakeArrowArray<arrow::Date32Type, int32_t>({1, 2}, validity_array)},
+      {field("date64", arrow::date64()), MakeArrowArrayDate64({1, 2}, validity_array)},
+      {field("time32", arrow::time32(arrow::TimeUnit::MILLI)),
+       MakeArrowTypeArray<arrow::Time32Type, int32_t>(
+           arrow::time32(arrow::TimeUnit::MILLI), {1, 2}, validity_array)},
+      {field("timestamp", arrow::timestamp(arrow::TimeUnit::MILLI)),
+       MakeArrowTypeArray<arrow::TimestampType, int64_t>(
+           arrow::timestamp(arrow::TimeUnit::MILLI), {1, 2}, validity_array)},
+      {field("utf8", utf8()), MakeArrowArrayUtf8({"foo", "bar"}, validity_array)},
+      {field("binary", arrow::binary()),
+       MakeArrowArrayBinary({"foo", "bar"}, validity_array)},
+      {field("decimal", decimal_5_2),
+       MakeArrowArrayDecimal(decimal_5_2,
+                             {arrow::Decimal128(100), arrow::Decimal128(200)},
+                             validity_array)}};
+
+  arrow::FieldVector fields;
+  arrow::ArrayVector columns;
+  for (const auto& input : inputs) {
+    fields.push_back(input.first);
+    columns.push_back(input.second);
+  }
+  auto schema = arrow::schema(fields);
 
   // function name and the size of its hex string
   const std::vector<std::pair<std::string, int>> functions = {
@@ -989,7 +1022,7 @@ TEST_F(TestHash, TestCryptoHashesOfNullAreNull) {
 
   ExpressionVector expressions;
   for (const auto& function : functions) {
-    for (const auto& input : schema->fields()) {
+    for (const auto& input : fields) {
       auto node = TreeExprBuilder::MakeFunction(
           function.first, {TreeExprBuilder::MakeField(input)}, utf8());
       expressions.push_back(TreeExprBuilder::MakeExpression(node, field("res", utf8())));
@@ -1000,26 +1033,14 @@ TEST_F(TestHash, TestCryptoHashesOfNullAreNull) {
   auto status = Projector::Make(schema, expressions, TestConfiguration(), &projector);
   ASSERT_OK(status) << status.message();
 
-  // The first row is null in every column, the second row is valid.
-  int num_records = 2;
-  auto validity_array = {false, true};
-  auto in_batch = arrow::RecordBatch::Make(
-      schema, num_records,
-      {MakeArrowArrayUtf8({"foo", "bar"}, validity_array),
-       MakeArrowArrayBinary({"foo", "bar"}, validity_array),
-       MakeArrowArrayInt32({1, 2}, validity_array),
-       MakeArrowArrayFloat64({1.0, 2.0}, validity_array),
-       MakeArrowArrayDecimal(decimal_5_2,
-                             {arrow::Decimal128(100), arrow::Decimal128(200)},
-                             validity_array)});
-
+  auto in_batch = arrow::RecordBatch::Make(schema, 2, columns);
   arrow::ArrayVector outputs;
   status = projector->Evaluate(*in_batch, pool_, &outputs);
   ASSERT_OK(status);
 
   for (size_t i = 0; i < outputs.size(); ++i) {
-    const auto& function = functions[i / schema->num_fields()];
-    const auto& input = schema->field(static_cast<int>(i % schema->num_fields()));
+    const auto& function = functions[i / fields.size()];
+    const auto& input = fields[i % fields.size()];
     SCOPED_TRACE(function.first + "(" + input->ToString() + ")");
 
     EXPECT_EQ(outputs[i]->null_count(), 1);

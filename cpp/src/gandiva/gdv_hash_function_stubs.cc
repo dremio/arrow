@@ -275,6 +275,7 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   // gdv_fn_md5_boolean
   args = {
       types->i64_type(),     // context
+      types->i1_type(),      // value
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_md5_boolean",
@@ -447,6 +448,7 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   // gdv_fn_sha1_boolean
   args = {
       types->i64_type(),     // context
+      types->i1_type(),      // value
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha1_boolean",
@@ -620,6 +622,7 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   // gdv_fn_sha512_boolean
   args = {
       types->i64_type(),     // context
+      types->i1_type(),      // value
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha512_boolean",
@@ -793,6 +796,7 @@ arrow::Status ExportedHashFunctions::AddMappings(Engine* engine) const {
   // gdv_fn_sha256_boolean
   args = {
       types->i64_type(),     // context
+      types->i1_type(),      // value
       types->i32_ptr_type()  // out_length
   };
   engine->AddGlobalMappingForFunc("gdv_fn_sha256_boolean",
