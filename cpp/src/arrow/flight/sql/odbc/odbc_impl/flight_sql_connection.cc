@@ -65,7 +65,8 @@ const std::vector<std::string_view> FlightSqlConnection::ALL_KEYS = {
     FlightSqlConnection::DISABLE_CERTIFICATE_VERIFICATION,
     FlightSqlConnection::STRING_COLUMN_LENGTH,
     FlightSqlConnection::USE_WIDE_CHAR,
-    FlightSqlConnection::CHUNK_BUFFER_CAPACITY};
+    FlightSqlConnection::CHUNK_BUFFER_CAPACITY,
+    FlightSqlConnection::USE_MACOS_ENCODING};
 
 const std::vector<std::string_view> FlightSqlConnection::DSN_DIALOG_KEYS = {
     FlightSqlConnection::DSN,
@@ -128,7 +129,8 @@ const std::set<std::string_view, CaseInsensitiveComparator> BUILT_IN_PROPERTIES 
     FlightSqlConnection::TRUSTED_CERTS,
     FlightSqlConnection::USE_SYSTEM_TRUST_STORE,
     FlightSqlConnection::STRING_COLUMN_LENGTH,
-    FlightSqlConnection::USE_WIDE_CHAR};
+    FlightSqlConnection::USE_WIDE_CHAR,
+    FlightSqlConnection::USE_MACOS_ENCODING};
 
 Connection::ConnPropertyMap::const_iterator TrackMissingRequiredProperty(
     std::string_view property, const Connection::ConnPropertyMap& properties,
@@ -232,6 +234,11 @@ bool FlightSqlConnection::GetUseWideChar(const ConnPropertyMap& conn_property_ma
 #endif
   return AsBool(conn_property_map, FlightSqlConnection::USE_WIDE_CHAR)
       .value_or(default_value);
+}
+
+bool FlightSqlConnection::GetUseMacOSEncoding(const ConnPropertyMap& conn_property_map) {
+  return AsBool(conn_property_map, FlightSqlConnection::USE_MACOS_ENCODING)
+      .value_or(false);
 }
 
 size_t FlightSqlConnection::GetChunkBufferCapacity(
