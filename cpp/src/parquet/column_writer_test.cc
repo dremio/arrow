@@ -923,6 +923,94 @@ TEST(TestDictionaryFallbackCriteria, CumulativeMetricsAndFallback) {
   }
 }
 
+TEST(TestDictionaryFallbackCriteria, ClosedPageIndexBytesExcludeLevels) {
+  static thread_local int64_t closed_index_bytes;
+  const auto capture_closed_page = [](const DictionaryFallbackInputs& inputs) noexcept {
+    if (inputs.current_open_page_index_bytes_upper_bound == 0) {
+      closed_index_bytes = inputs.current_closed_page_index_bytes;
+    }
+    return false;
+  };
+  const auto schema = std::static_pointer_cast<schema::GroupNode>(schema::GroupNode::Make(
+      "schema", Repetition::REQUIRED,
+      {schema::PrimitiveNode::Make("value", Repetition::REPEATED, Type::INT32)}));
+  constexpr int64_t kRowsPerPage = 4;
+  constexpr int64_t kValuesPerRow = 64;
+  const std::vector<int16_t> definition_levels(kRowsPerPage * kValuesPerRow + 1, 1);
+  std::vector<int16_t> repetition_levels(definition_levels.size());
+  std::vector<int32_t> values(definition_levels.size());
+  // The repeated index pattern compresses, and the last row closes the first page.
+  for (size_t i = 0; i < values.size(); ++i) {
+    repetition_levels[i] = i % kValuesPerRow == 0 ? 0 : 1;
+    values[i] = static_cast<int32_t>(i % 4);
+  }
+  std::vector<Compression::type> compressions{Compression::UNCOMPRESSED};
+  if (Codec::IsAvailable(Compression::SNAPPY)) {
+    compressions.push_back(Compression::SNAPPY);
+  }
+
+  for (auto version : {ParquetDataPageVersion::V1, ParquetDataPageVersion::V2}) {
+    SCOPED_TRACE(static_cast<int>(version));
+    for (auto compression : compressions) {
+      ARROW_SCOPED_TRACE("compression = ", Codec::GetCodecAsString(compression));
+      closed_index_bytes = 0;
+      auto properties = WriterProperties::Builder()
+                            .dictionary_fallback_criteria(capture_closed_page)
+                            ->data_page_version(version)
+                            ->compression(compression)
+                            ->max_rows_per_page(kRowsPerPage)
+                            ->build();
+      auto sink = CreateOutputStream();
+      auto writer = ParquetFileWriter::Open(sink, schema, properties);
+      auto* column = static_cast<Int32Writer*>(writer->AppendRowGroup()->NextColumn());
+      ASSERT_EQ(column->WriteBatch(definition_levels.size(), definition_levels.data(),
+                                   repetition_levels.data(), values.data()),
+                values.size());
+      writer->Close();
+
+      ASSERT_OK_AND_ASSIGN(auto buffer, sink->Finish());
+      auto reader =
+          ParquetFileReader::Open(std::make_shared<::arrow::io::BufferReader>(buffer));
+      auto group = reader->RowGroup(0);
+      auto pages = group->GetColumnPageReader(0);
+      auto dictionary = pages->NextPage();
+      ASSERT_NE(dictionary, nullptr);
+      ASSERT_EQ(dictionary->type(), PageType::DICTIONARY_PAGE);
+      auto first = pages->NextPage();
+      ASSERT_NE(first, nullptr);
+
+      // The page reader decompresses the payload and retains the encoded levels.
+      int32_t repetition_level_bytes;
+      int32_t definition_level_bytes;
+      if (version == ParquetDataPageVersion::V1) {
+        ASSERT_EQ(first->type(), PageType::DATA_PAGE);
+        const auto& page = static_cast<const DataPageV1&>(*first);
+        LevelDecoder decoder;
+        repetition_level_bytes =
+            decoder.SetData(page.repetition_level_encoding(),
+                            /*max_level=*/1, page.num_values(), page.data(), page.size());
+        definition_level_bytes = decoder.SetData(
+            page.definition_level_encoding(), /*max_level=*/1, page.num_values(),
+            page.data() + repetition_level_bytes, page.size() - repetition_level_bytes);
+      } else {
+        ASSERT_EQ(first->type(), PageType::DATA_PAGE_V2);
+        const auto& page = static_cast<const DataPageV2&>(*first);
+        repetition_level_bytes = page.repetition_levels_byte_length();
+        definition_level_bytes = page.definition_levels_byte_length();
+        EXPECT_EQ(page.is_compressed(), compression != Compression::UNCOMPRESSED);
+      }
+
+      EXPECT_EQ(static_cast<const DataPage&>(*first).encoding(),
+                Encoding::RLE_DICTIONARY);
+      EXPECT_GT(repetition_level_bytes, 0);
+      EXPECT_GT(definition_level_bytes, 0);
+      EXPECT_GT(closed_index_bytes, 0);
+      EXPECT_EQ(closed_index_bytes,
+                first->size() - repetition_level_bytes - definition_level_bytes);
+    }
+  }
+}
+
 TEST(TestDictionaryFallbackCriteria, NullableByteArrayAndSizeLimit) {
   static thread_local std::vector<DictionaryFallbackInputs> snapshots;
   const auto keep_dictionary = [](const DictionaryFallbackInputs& metrics) noexcept {
