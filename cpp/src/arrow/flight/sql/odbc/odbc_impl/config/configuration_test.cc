@@ -50,7 +50,8 @@ std::set<std::string> ToSet(const std::vector<std::string>& keys) {
 // Known keys that do not have a dedicated field in the Windows DSN dialog.
 const std::vector<std::string_view> kKeysWithoutDialogField = {
     FlightSqlConnection::STRING_COLUMN_LENGTH, FlightSqlConnection::USE_WIDE_CHAR,
-    FlightSqlConnection::CHUNK_BUFFER_CAPACITY, FlightSqlConnection::USER_ID};
+    FlightSqlConnection::CHUNK_BUFFER_CAPACITY, FlightSqlConnection::USER_ID,
+    FlightSqlConnection::CATALOG};
 
 std::vector<std::string> KnownKeysWithoutDialogField() {
   std::vector<std::string> keys;
@@ -74,7 +75,6 @@ void SetDialogKeys(Configuration& config) {
   config.Set(FlightSqlConnection::TRUSTED_CERTS, "/path/to/cert");
   config.Set(FlightSqlConnection::USE_SYSTEM_TRUST_STORE, "false");
   config.Set(FlightSqlConnection::DISABLE_CERTIFICATE_VERIFICATION, "false");
-  config.Set(FlightSqlConnection::CATALOG, "test_catalog");
 }
 
 void SetKeysWithoutDialogField(Configuration& config) {
@@ -82,6 +82,7 @@ void SetKeysWithoutDialogField(Configuration& config) {
   config.Set(FlightSqlConnection::USE_WIDE_CHAR, "true");
   config.Set(FlightSqlConnection::CHUNK_BUFFER_CAPACITY, "10");
   config.Set(FlightSqlConnection::USER_ID, "user");
+  config.Set(FlightSqlConnection::CATALOG, "test_catalog");
 }
 
 }  // namespace

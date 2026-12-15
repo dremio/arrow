@@ -40,8 +40,6 @@ class DsnConfigurationWindow : public CustomWindow {
       SERVER_LABEL,
       PORT_EDIT,
       PORT_LABEL,
-      CATALOG_EDIT,
-      CATALOG_LABEL,
       AUTH_TYPE_LABEL,
       AUTH_TYPE_COMBOBOX,
       USER_LABEL,
@@ -176,8 +174,6 @@ class DsnConfigurationWindow : public CustomWindow {
   std::unique_ptr<Window> server_edit_;
 
   std::unique_ptr<Window> port_edit_;
-
-  std::unique_ptr<Window> catalog_edit_;
 
   std::unique_ptr<Window> auth_type_combo_box_;
 
