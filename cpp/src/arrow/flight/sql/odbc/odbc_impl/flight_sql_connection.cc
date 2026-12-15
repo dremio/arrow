@@ -79,8 +79,7 @@ const std::vector<std::string_view> FlightSqlConnection::DSN_DIALOG_KEYS = {
     FlightSqlConnection::USE_ENCRYPTION,
     FlightSqlConnection::TRUSTED_CERTS,
     FlightSqlConnection::USE_SYSTEM_TRUST_STORE,
-    FlightSqlConnection::DISABLE_CERTIFICATE_VERIFICATION,
-    FlightSqlConnection::CATALOG};
+    FlightSqlConnection::DISABLE_CERTIFICATE_VERIFICATION};
 
 namespace {
 
