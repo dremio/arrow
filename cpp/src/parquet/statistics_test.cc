@@ -27,6 +27,7 @@
 #include <deque>
 #include <limits>
 #include <memory>
+#include <span>
 #include <type_traits>
 #include <vector>
 
@@ -51,6 +52,7 @@
 #include "parquet/platform.h"
 #include "parquet/schema.h"
 #include "parquet/statistics.h"
+#include "parquet/statistics_internal.h"
 #include "parquet/test_util.h"
 #include "parquet/thrift_internal.h"
 #include "parquet/types.h"
@@ -371,6 +373,43 @@ TEST(Comparison, UnknownSortOrder) {
   ASSERT_THROW(Comparator::Make(&descr), ParquetException);
 }
 
+TEST(Comparison, FloatingPointTotalOrder) {
+  // The bit patterns are in IEEE 754 total order, so the indices give the
+  // expected comparison result. The numbers in parentheses are NaN payloads.
+  auto check = [](const auto& ordered_bits, auto from_bits) {
+    for (size_t i = 0; i < ordered_bits.size(); ++i) {
+      for (size_t j = 0; j < ordered_bits.size(); ++j) {
+        EXPECT_EQ(internal::TotalOrderCompare(from_bits(ordered_bits[i]),
+                                              from_bits(ordered_bits[j])),
+                  i <=> j)
+            << "comparing bit patterns " << ordered_bits[i] << " and " << ordered_bits[j];
+      }
+    }
+  };
+
+  // FLOAT16: -qNaN(2), -qNaN(1), -sNaN(1), -inf, -1, -0,
+  //          +0, +1, +inf, +sNaN(1), +qNaN(1), +qNaN(2).
+  check(std::array<uint16_t, 12>{0xfe02, 0xfe01, 0xfc01, 0xfc00, 0xbc00, 0x8000, 0x0000,
+                                 0x3c00, 0x7c00, 0x7c01, 0x7e01, 0x7e02},
+        Float16::FromBits);
+
+  // FLOAT: -qNaN(2), -qNaN(1), -sNaN(1), -inf, -1, -0,
+  //        +0, +1, +inf, +sNaN(1), +qNaN(1), +qNaN(2).
+  check(std::array<uint32_t, 12>{0xffc00002, 0xffc00001, 0xff800001, 0xff800000,
+                                 0xbf800000, 0x80000000, 0x00000000, 0x3f800000,
+                                 0x7f800000, 0x7f800001, 0x7fc00001, 0x7fc00002},
+        SafeCopy<float, uint32_t>);
+
+  // DOUBLE: -qNaN(2), -qNaN(1), -sNaN(1), -inf, -1, -0,
+  //         +0, +1, +inf, +sNaN(1), +qNaN(1), +qNaN(2).
+  check(
+      std::array<uint64_t, 12>{
+          0xfff8000000000002, 0xfff8000000000001, 0xfff0000000000001, 0xfff0000000000000,
+          0xbff0000000000000, 0x8000000000000000, 0x0000000000000000, 0x3ff0000000000000,
+          0x7ff0000000000000, 0x7ff0000000000001, 0x7ff8000000000001, 0x7ff8000000000002},
+      SafeCopy<double, uint64_t>);
+}
+
 // ----------------------------------------------------------------------
 
 template <typename TestType>
@@ -394,7 +433,7 @@ class TestStatistics : public PrimitiveTypedTest<TestType> {
 
     auto statistics2 = MakeStatistics<TestType>(
         this->schema_.Column(0), encoded_min, encoded_max, this->values_.size(),
-        /*null_count=*/0, /*distinct_count=*/0, /*nan_count=*/std::nullopt,
+        /*null_count=*/0, /*distinct_count=*/0,
         /*has_min_max=*/true, /*has_null_count=*/true, /*has_distinct_count=*/true,
         /*is_min_value_exact=*/true, /*is_max_value_exact=*/true);
 
@@ -409,7 +448,7 @@ class TestStatistics : public PrimitiveTypedTest<TestType> {
     // Use old API without is_{min/max}_value_exact
     auto statistics4 = MakeStatistics<TestType>(
         this->schema_.Column(0), encoded_min, encoded_max, this->values_.size(),
-        /*null_count=*/0, /*distinct_count=*/0, /*nan_count=*/std::nullopt,
+        /*null_count=*/0, /*distinct_count=*/0,
         /*has_min_max=*/true, /*has_null_count=*/true,
         /*has_distinct_count=*/true, /*is_min_value_exact=*/std::nullopt,
         /*is_max_value_exact=*/std::nullopt);
@@ -646,7 +685,7 @@ void TestStatistics<ByteArrayType>::TestMinMaxEncode() {
   auto statistics2 = MakeStatistics<ByteArrayType>(
       this->schema_.Column(0), encoded_min, encoded_max, this->values_.size(),
       /*null_count=*/0,
-      /*distinct_count=*/0, /*nan_count=*/std::nullopt, /*has_min_max=*/true,
+      /*distinct_count=*/0, /*has_min_max=*/true,
       /*has_null_count=*/true, /*has_distinct_count=*/true,
       /*is_min_value_exact=*/true,
       /*is_max_value_exact=*/true);
@@ -1374,14 +1413,18 @@ void AssertMinMaxAre(Stats stats, const Array& values, T expected_min, T expecte
   EXPECT_EQ(stats->is_max_value_exact(), std::make_optional(true));
 }
 
+template <typename Stats, typename Array>
+void UpdateSpaced(const Stats& stats, const Array& values, const uint8_t* valid_bitmap) {
+  const auto length = static_cast<int64_t>(values.size());
+  const auto non_null_count = ::arrow::internal::CountSetBits(valid_bitmap, 0, length);
+  stats->UpdateSpaced(values.data(), valid_bitmap, 0, length, non_null_count,
+                      length - non_null_count);
+}
+
 template <typename Stats, typename Array, typename T = typename Stats::T>
 void AssertMinMaxAre(Stats stats, const Array& values, const uint8_t* valid_bitmap,
                      T expected_min, T expected_max) {
-  auto n_values = values.size();
-  auto null_count = ::arrow::internal::CountSetBits(valid_bitmap, n_values, 0);
-  auto non_null_count = n_values - null_count;
-  stats->UpdateSpaced(values.data(), valid_bitmap, 0, non_null_count + null_count,
-                      non_null_count, null_count);
+  UpdateSpaced(stats, values, valid_bitmap);
   ASSERT_TRUE(stats->HasMinMax());
   EXPECT_EQ(stats->EncodeMin(), EncodeValue(expected_min));
   EXPECT_EQ(stats->EncodeMax(), EncodeValue(expected_max));
@@ -1399,11 +1442,7 @@ void AssertUnsetMinMax(Stats stats, const Array& values) {
 
 template <typename Stats, typename Array>
 void AssertUnsetMinMax(Stats stats, const Array& values, const uint8_t* valid_bitmap) {
-  auto n_values = values.size();
-  auto null_count = ::arrow::internal::CountSetBits(valid_bitmap, n_values, 0);
-  auto non_null_count = n_values - null_count;
-  stats->UpdateSpaced(values.data(), valid_bitmap, 0, non_null_count + null_count,
-                      non_null_count, null_count);
+  UpdateSpaced(stats, values, valid_bitmap);
   ASSERT_FALSE(stats->HasMinMax());
   ASSERT_FALSE(stats->is_min_value_exact().has_value());
   ASSERT_FALSE(stats->is_max_value_exact().has_value());
@@ -1588,11 +1627,7 @@ class TestFloatStatistics : public ::testing::Test {
   template <typename Stats, typename Values>
   void AssertAllNaNMinMax(Stats stats, const Values& values,
                           const uint8_t* valid_bitmap) {
-    auto n_values = values.size();
-    auto null_count = ::arrow::internal::CountSetBits(valid_bitmap, n_values, 0);
-    auto non_null_count = n_values - null_count;
-    stats->UpdateSpaced(values.data(), valid_bitmap, 0, non_null_count + null_count,
-                        non_null_count, null_count);
+    UpdateSpaced(stats, values, valid_bitmap);
     ASSERT_TRUE(stats->HasMinMax());
     ASSERT_TRUE(factory_.IsNaN(stats->min()));
     ASSERT_TRUE(factory_.IsNaN(stats->max()));
@@ -1651,12 +1686,16 @@ class TestFloatStatistics : public ::testing::Test {
     } else {
       AssertUnsetMinMax(some_nan_stats, all_nans, &valid_bitmap);
     }
-    ASSERT_EQ(std::popcount(valid_bitmap), some_nan_stats->nan_count());
+    const int64_t valid_count = std::popcount(valid_bitmap);
+    ASSERT_EQ(valid_count, some_nan_stats->nan_count());
+    ASSERT_EQ(valid_count, some_nan_stats->num_values());
+    ASSERT_EQ(static_cast<int64_t>(all_nans.size()) - valid_count,
+              some_nan_stats->null_count());
     // NaNs should not pollute min max when excluded via null bitmap.
     AssertMinMaxAre(some_nan_stats, some_nans, &valid_bitmap_no_nans, min, max);
     // Ingesting NaNs with a null bitmap should not change the result.
     AssertMinMaxAre(some_nan_stats, some_nans, &valid_bitmap, min, max);
-    ASSERT_EQ(std::popcount(valid_bitmap) + 2, some_nan_stats->nan_count());
+    ASSERT_EQ(valid_count + 2, some_nan_stats->nan_count());
 
     // An array that doesn't start with NaN
     auto other_stats = MakeStatistics<ParquetType>(descr);
@@ -1664,16 +1703,18 @@ class TestFloatStatistics : public ::testing::Test {
 
     auto missing_nan_count = MakeStatistics<ParquetType>(
         descr, /*encoded_min=*/{}, /*encoded_max=*/{}, /*num_values=*/0,
-        /*null_count=*/0, /*distinct_count=*/0, /*nan_count=*/std::nullopt,
+        /*null_count=*/0, /*distinct_count=*/0,
         /*has_min_max=*/false, /*has_null_count=*/true,
         /*has_distinct_count=*/false, /*is_min_value_exact=*/std::nullopt,
         /*is_max_value_exact=*/std::nullopt);
     AssertMinMaxAre(missing_nan_count, some_nans, min, max);
     ASSERT_FALSE(missing_nan_count->nan_count().has_value());
+    some_nan_stats->Merge(*missing_nan_count);
+    ASSERT_FALSE(some_nan_stats->nan_count().has_value());
 
     auto missing_spaced_nan_count = MakeStatistics<ParquetType>(
         descr, /*encoded_min=*/{}, /*encoded_max=*/{}, /*num_values=*/0,
-        /*null_count=*/0, /*distinct_count=*/0, /*nan_count=*/std::nullopt,
+        /*null_count=*/0, /*distinct_count=*/0,
         /*has_min_max=*/false, /*has_null_count=*/true,
         /*has_distinct_count=*/false, /*is_min_value_exact=*/std::nullopt,
         /*is_max_value_exact=*/std::nullopt);
@@ -1732,12 +1773,47 @@ void TestFloatStatistics<Param>::TestNaNs() {
                                             min,
                                             nan};
 
+  auto check_array = [&](const std::shared_ptr<::arrow::Array>& array) {
+    ASSERT_OK(array->ValidateFull());
+    auto stats = MakeStatistics<ParquetType>(&descr);
+    stats->Update(*array);
+    ASSERT_TRUE(stats->HasMinMax());
+    this->CheckEq(stats->min(), min);
+    this->CheckEq(stats->max(), max);
+    ASSERT_EQ(1, stats->nan_count());
+  };
+  using ArrowValue = std::conditional_t<std::is_same_v<c_type, FLBA>, Float16, c_type>;
+  auto values = ::arrow::ArrayFromJSON(::arrow::CTypeTraits<ArrowValue>::type_singleton(),
+                                       "[42, null, NaN, 3, -4, -99]");
+  check_array(values->Slice(1, 4));
+
+  if constexpr (std::is_same_v<DType, Float16LogicalType>) {
+    std::shared_ptr<::arrow::Array> binary;
+    ::arrow::ArrayFromVector<::arrow::FixedSizeBinaryType, const uint8_t*>(
+        ::arrow::fixed_size_binary(2), {nan.ptr, max.ptr, min.ptr}, &binary);
+    check_array(binary);
+  }
+
   uint8_t valid_bitmap = 0b0111'1111;
   // NaNs excluded
   uint8_t valid_bitmap_no_nans = 0b0110'1110;
 
   this->CheckNaNs(&descr, all_nans, some_nans, other_nans, min, max, valid_bitmap,
                   valid_bitmap_no_nans);
+
+  // All-NaN batches surround two numeric batches. The second expands both bounds.
+  const std::array input{nan, nan, negative_zero_, positive_zero_, min, max, nan, nan};
+  auto single = MakeStatistics<ParquetType>(&descr);
+  AssertMinMaxAre(single, input, min, max);
+  ASSERT_EQ(4, single->nan_count());
+
+  auto merged = MakeStatistics<ParquetType>(&descr);
+  for (size_t i = 0; i < input.size(); i += 2) {
+    auto page = MakeStatistics<ParquetType>(&descr);
+    page->Update(std::span(input).subspan(i, 2), 0);
+    merged->Merge(*page);
+  }
+  ASSERT_TRUE(single->Equals(*merged));
 }
 
 // GH-50182: an all-infinity column must report that infinity as its min/max,
@@ -1804,12 +1880,24 @@ void TestFloatNativeTotalOrder(UInt negative_nan_bits, UInt positive_nan_bits) {
   const T positive_nan = SafeCopy<T>(positive_nan_bits);
   const T positive_zero = T{0};
   std::array<T, 3> mixed{negative_nan, positive_zero, positive_nan};
+
+  // The comparator includes NaNs even when numeric values are present.
+  auto comparator = MakeComparator<DType>(&descr);
+  auto dense = comparator->GetMinMax(mixed.data(), mixed.size());
+  EXPECT_EQ(negative_nan_bits, SafeCopy<UInt>(dense.first));
+  EXPECT_EQ(positive_nan_bits, SafeCopy<UInt>(dense.second));
+  constexpr uint8_t valid_bits = 0b0000'1100;  // Skip the negative NaN at offset 1.
+  auto spaced = comparator->GetMinMaxSpaced(mixed.data(), mixed.size(), &valid_bits,
+                                            /*valid_bits_offset=*/1);
+  EXPECT_EQ(UInt{0}, SafeCopy<UInt>(spaced.first));
+  EXPECT_EQ(positive_nan_bits, SafeCopy<UInt>(spaced.second));
+
   auto stats = MakeStatistics<DType>(&descr);
   stats->Update(mixed, 0);
   ASSERT_EQ(2, stats->nan_count());
   ASSERT_TRUE(stats->HasMinMax());
-  ASSERT_FALSE(std::signbit(stats->min()));
-  ASSERT_FALSE(std::signbit(stats->max()));
+  ASSERT_EQ(UInt{0}, SafeCopy<UInt>(stats->min()));
+  ASSERT_EQ(UInt{0}, SafeCopy<UInt>(stats->max()));
 
   std::array<T, 2> all_nan{positive_nan, negative_nan};
   stats->Reset();

@@ -2596,12 +2596,11 @@ Status TypedColumnWriterImpl<ByteArrayType>::WriteArrowDense(
         data_slice, MaybeReplaceValidity(data_slice, null_count, ctx->memory_pool));
 
     current_encoder_->Put(*data_slice);
-    // Null values in ancestors count as nulls.
     const int64_t non_null = data_slice->length() - data_slice->null_count();
     if (page_statistics_ != nullptr) {
-      page_statistics_->Update(*data_slice, /*update_counts=*/false);
-      page_statistics_->IncrementNullCount(batch_size - non_null);
-      page_statistics_->IncrementNumValues(non_null);
+      page_statistics_->Update(*data_slice);
+      // Nulls from ancestors without a leaf slot also count as Parquet nulls.
+      page_statistics_->IncrementNullCount(batch_size - data_slice->length());
     }
 
     UpdateUnencodedDataBytesAndPlainValueBytes(non_null);

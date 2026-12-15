@@ -376,8 +376,8 @@ std::optional<compute::Expression> ParquetFileFragment::EvaluateStatisticsAsExpr
     return is_null(std::move(field_expr));
   }
 
+  const bool may_have_null = !statistics.HasNullCount() || statistics.null_count() != 0;
   auto with_null = [&](compute::Expression expression) {
-    bool may_have_null = !statistics.HasNullCount() || statistics.null_count() != 0;
     if (may_have_null) {
       return compute::or_(std::move(expression), is_null(field_expr));
     }
@@ -387,8 +387,9 @@ std::optional<compute::Expression> ParquetFileFragment::EvaluateStatisticsAsExpr
 
   const bool is_floating_point = is_floating(field.type()->id());
   const auto nan_count = statistics.nan_count();
+  const bool may_have_nan =
+      is_floating_point && (!nan_count.has_value() || *nan_count != 0);
   auto with_nan = [&](compute::Expression expression) {
-    bool may_have_nan = is_floating_point && (!nan_count.has_value() || *nan_count != 0);
     if (may_have_nan) {
       return compute::or_(std::move(expression), is_nan_expression());
     }
@@ -450,6 +451,11 @@ std::optional<compute::Expression> ParquetFileFragment::EvaluateStatisticsAsExpr
       in_range = std::move(lower_bound);
     } else {
       in_range = compute::and_(std::move(lower_bound), std::move(upper_bound));
+      if (may_have_null && may_have_nan) {
+        // SimplifyWithGuarantee handles NaNs for a two-sided range OR is_null(x).
+        return compute::or_(std::move(in_range),
+                            is_null(field_expr, /*nan_is_null=*/true));
+      }
     }
     return with_null(with_nan(std::move(in_range)));
   }
