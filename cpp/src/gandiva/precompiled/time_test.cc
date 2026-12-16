@@ -1309,13 +1309,19 @@ TEST(TestTime, TestCastIntDayInterval) {
 }
 
 TEST(TestTime, TestCastIntYearInterval) {
-  EXPECT_EQ(castINT_year_interval(24), 2);
-  EXPECT_EQ(castINT_year_interval(-24), -2);
-  EXPECT_EQ(castINT_year_interval(-23), -1);
+  EXPECT_EQ(castINT_year_interval(0), 0);
+  EXPECT_EQ(castINT_year_interval(6), 6);
+  EXPECT_EQ(castINT_year_interval(24), 24);
+  EXPECT_EQ(castINT_year_interval(-24), -24);
+  EXPECT_EQ(castINT_year_interval(-23), -23);
 
-  EXPECT_EQ(castBIGINT_year_interval(24), 2);
-  EXPECT_EQ(castBIGINT_year_interval(-24), -2);
-  EXPECT_EQ(castBIGINT_year_interval(-23), -1);
+  EXPECT_EQ(castBIGINT_year_interval(0), 0);
+  EXPECT_EQ(castBIGINT_year_interval(6), 6);
+  EXPECT_EQ(castBIGINT_year_interval(24), 24);
+  EXPECT_EQ(castBIGINT_year_interval(27), 27);
+  EXPECT_EQ(castBIGINT_year_interval(-24), -24);
+  EXPECT_EQ(castBIGINT_year_interval(-23), -23);
+  EXPECT_EQ(castBIGINT_year_interval(INT32_MAX), static_cast<int64_t>(INT32_MAX));
 }
 
 TEST(TestTime, TestCastNullableInterval) {

@@ -2556,7 +2556,8 @@ TEST_F(TestProjector, TestBigIntCastFunction) {
   auto out_float8 = MakeArrowArrayInt64({7, -7, 10, 0}, {true, true, true, false});
   auto out_days_interval =
       MakeArrowArrayInt64({8640000000, 2160000000, 0, 0}, {true, true, true, false});
-  auto out_year_interval = MakeArrowArrayInt64({2, -2, 0, 0}, {true, true, true, false});
+  auto out_year_interval =
+      MakeArrowArrayInt64({25, -25, 0, 0}, {true, true, true, false});
 
   arrow::ArrayVector outputs;
 
@@ -2609,7 +2610,8 @@ TEST_F(TestProjector, TestIntCastFunction) {
 
   auto out_float4 = MakeArrowArrayInt32({7, -7, 10, 0}, {true, true, true, false});
   auto out_float8 = MakeArrowArrayInt32({7, -7, 10, 0}, {true, true, true, false});
-  auto out_year_interval = MakeArrowArrayInt32({2, -2, 0, 0}, {true, true, true, false});
+  auto out_year_interval =
+      MakeArrowArrayInt32({25, -25, 0, 0}, {true, true, true, false});
 
   arrow::ArrayVector outputs;
 
@@ -2653,8 +2655,8 @@ TEST_F(TestProjector, TestCastNullableIntYearInterval) {
   auto array0 = MakeArrowArrayInt32({12, -24, -0, 0}, {true, true, true, false});
   auto in_batch = arrow::RecordBatch::Make(schema, num_records, {array0});
 
-  auto out_int32 = MakeArrowArrayInt32({1, -2, -0, 0}, {true, true, true, false});
-  auto out_int64 = MakeArrowArrayInt64({1, -2, -0, 0}, {true, true, true, false});
+  auto out_int32 = MakeArrowArrayInt32({12, -24, -0, 0}, {true, true, true, false});
+  auto out_int64 = MakeArrowArrayInt64({12, -24, -0, 0}, {true, true, true, false});
 
   arrow::ArrayVector outputs;
 
