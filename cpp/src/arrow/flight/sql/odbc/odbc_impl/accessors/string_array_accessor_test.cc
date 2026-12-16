@@ -17,7 +17,6 @@
 
 #include "arrow/flight/sql/odbc/odbc_impl/accessors/string_array_accessor.h"
 
-#include <cstdio>
 #include <string>
 
 #if defined(__APPLE__)
@@ -58,12 +57,11 @@ TEST(StringArrayAccessor, Test_CDataType_CHAR_Basic) {
 #if defined(__APPLE__)
 TEST(StringArrayAccessor, Test_CDataType_CHAR_NonAsciiSystemEncoding) {
   if (CFStringGetSystemEncoding() != kCFStringEncodingMacRoman) {
+    // Skip on Macs whose system encoding is not Mac Roman. For example MacCyrillic or MacChineseSimp
     GTEST_SKIP() << "Expected bytes below assume the Mac Roman system encoding";
   }
 
-  // "äöüß" and "😀" (not representable in Mac Roman)
-  std::vector<std::string> values = {"\xC3\xA4\xC3\xB6\xC3\xBC\xC3\x9F",
-                                     "\xF0\x9F\x98\x80"};
+  std::vector<std::string> values = {"äöüß", "😀", "café 😀", "€"};
   std::shared_ptr<Array> array;
   ArrayFromVector<StringType, std::string>(values, &array);
 
@@ -84,19 +82,28 @@ TEST(StringArrayAccessor, Test_CDataType_CHAR_NonAsciiSystemEncoding) {
   ASSERT_EQ(values.size(),
             accessor.GetColumnarData(&binding, 0, values.size(), value_offset, false,
                                      diagnostics, nullptr));
-
+  
+  // Checks "äöüß"                                   
   ASSERT_EQ(4, str_len_buffer[0]);
   EXPECT_EQ("\x8A\x9A\x9F\xA7", std::string(buffer.data(), 4));
 
-  // Each UTF-16 surrogate of a character outside the BMP is replaced separately
+  // CoreFoundation substitutes '?' for each unrepresentable UTF-16 code unit. 
+  // An emoji ("😀") is a surrogate pair (2 code units), so it is converted to "??".
   ASSERT_EQ(2, str_len_buffer[1]);
   EXPECT_EQ("??", std::string(buffer.data() + max_str_len, 2));
+
+  // Checks "café 😀", which has representable and unrepresentable characters in one string
+  ASSERT_EQ(7, str_len_buffer[2]);
+  EXPECT_EQ("caf\x8E ??", std::string(buffer.data() + 2 * max_str_len, 7));
+
+  // Checks "€", which is 3 bytes in UTF-8 and 1 byte in Mac Roman
+  ASSERT_EQ(1, str_len_buffer[3]);
+  EXPECT_EQ("\xDB", std::string(buffer.data() + 3 * max_str_len, 1));
 }
 
 TEST(StringArrayAccessor, Test_CDataType_CHAR_Utf8ByDefaultOnMacOS) {
-  // "äöüß" and "😀"
-  std::vector<std::string> values = {"\xC3\xA4\xC3\xB6\xC3\xBC\xC3\x9F",
-                                     "\xF0\x9F\x98\x80"};
+  // Default (`useMacOSEncoding` set to false): SQL_C_CHAR text is returned as raw UTF-8.
+  std::vector<std::string> values = {"äöüß", "😀", "café 😀", "€"};
   std::shared_ptr<Array> array;
   ArrayFromVector<StringType, std::string>(values, &array);
 
@@ -115,10 +122,22 @@ TEST(StringArrayAccessor, Test_CDataType_CHAR_Utf8ByDefaultOnMacOS) {
             accessor.GetColumnarData(&binding, 0, values.size(), value_offset, false,
                                      diagnostics, nullptr));
 
-  for (size_t i = 0; i < values.size(); ++i) {
-    ASSERT_EQ(values[i].size(), static_cast<size_t>(str_len_buffer[i]));
-    EXPECT_EQ(values[i], std::string(buffer.data() + i * max_str_len, values[i].size()));
-  }
+  // Checks "äöüß"
+  ASSERT_EQ(8, str_len_buffer[0]);
+  EXPECT_EQ("\xC3\xA4\xC3\xB6\xC3\xBC\xC3\x9F", std::string(buffer.data(), 8));
+
+  // Checks "😀"
+  ASSERT_EQ(4, str_len_buffer[1]);
+  EXPECT_EQ("\xF0\x9F\x98\x80", std::string(buffer.data() + max_str_len, 4));
+
+  // Checks "café 😀"
+  ASSERT_EQ(10, str_len_buffer[2]);
+  EXPECT_EQ("caf\xC3\xA9 \xF0\x9F\x98\x80",
+            std::string(buffer.data() + 2 * max_str_len, 10));
+
+  // Checks "€"
+  ASSERT_EQ(3, str_len_buffer[3]);
+  EXPECT_EQ("\xE2\x82\xAC", std::string(buffer.data() + 3 * max_str_len, 3));
 }
 #endif
 
@@ -129,9 +148,7 @@ TEST(StringArrayAccessor, Test_CDataType_CHAR_NonAsciiSystemCodePage) {
     GTEST_SKIP() << "Expected bytes below assume the Windows-1252 code page";
   }
 
-  // "äöüß" and "😀" (not representable in Windows-1252)
-  std::vector<std::string> values = {"\xC3\xA4\xC3\xB6\xC3\xBC\xC3\x9F",
-                                     "\xF0\x9F\x98\x80"};
+  std::vector<std::string> values = {"äöüß", "😀", "café 😀", "€"};
   std::shared_ptr<Array> array;
   ArrayFromVector<StringType, std::string>(values, &array);
 
@@ -150,21 +167,21 @@ TEST(StringArrayAccessor, Test_CDataType_CHAR_NonAsciiSystemCodePage) {
             accessor.GetColumnarData(&binding, 0, values.size(), value_offset, false,
                                      diagnostics, nullptr));
 
+  // Checks "äöüß"
   ASSERT_EQ(4, str_len_buffer[0]);
   EXPECT_EQ("\xE4\xF6\xFC\xDF", std::string(buffer.data(), 4));
 
-  // "😀" is not representable in Windows-1252. The conversion drops such characters
-  // without substituting `?`, so the result is empty.
-  const ssize_t emoji_length = str_len_buffer[1];
-  std::string emoji_hex;
-  for (ssize_t i = 0; i < emoji_length; ++i) {
-    char hex[4];
-    snprintf(hex, sizeof(hex), "%02X ",
-             static_cast<unsigned char>(buffer[max_str_len + i]));
-    emoji_hex += hex;
-  }
-  EXPECT_EQ(0, emoji_length) << "bytes=" << emoji_hex;
-  EXPECT_EQ("", std::string(buffer.data() + max_str_len, emoji_length));
+  // Windows drops unrepresentable characters,
+  // so the emoji ("😀") is converted to an empty string.
+  EXPECT_EQ(0, str_len_buffer[1]);
+
+  // Checks "café 😀", which has representable and unrepresentable characters in one string
+  ASSERT_EQ(5, str_len_buffer[2]);
+  EXPECT_EQ("caf\xE9 ", std::string(buffer.data() + 2 * max_str_len, 5));
+
+  // Checks "€", which is 3 bytes in UTF-8 and 1 byte in Windows-1252
+  ASSERT_EQ(1, str_len_buffer[3]);
+  EXPECT_EQ("\x80", std::string(buffer.data() + 3 * max_str_len, 1));
 }
 #endif
 
