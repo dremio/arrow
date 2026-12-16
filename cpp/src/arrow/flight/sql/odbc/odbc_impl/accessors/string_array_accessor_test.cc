@@ -102,7 +102,7 @@ TEST(StringArrayAccessor, Test_CDataType_CHAR_NonAsciiSystemEncoding) {
 }
 
 TEST(StringArrayAccessor, Test_CDataType_CHAR_Utf8ByDefaultOnMacOS) {
-  // Default (`useMacOSEncoding` set to false): SQL_C_CHAR text is returned as raw UTF-8.
+  // Default (`UseMacOSEncoding` set to false): SQL_C_CHAR text is returned as raw UTF-8.
   std::vector<std::string> values = {"äöüß", "😀", "café 😀", "€"};
   std::shared_ptr<Array> array;
   ArrayFromVector<StringType, std::string>(values, &array);

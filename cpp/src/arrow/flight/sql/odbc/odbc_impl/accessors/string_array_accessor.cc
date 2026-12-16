@@ -63,7 +63,7 @@ inline RowStatus MoveSingleCellToCharBuffer(
 #if defined(_WIN32) || defined(__APPLE__)
     std::string& clocale_str,
 #endif
-    // GH-56065 enable metadata_settings on macOS only for `useMacOSEncoding`.
+    // GH-56065 enable metadata_settings on macOS only for `UseMacOSEncoding`.
     // Currently metadata_settings is ignored on Windows and Linux
     [[maybe_unused]] const MetadataSettings& metadata_settings, ColumnBinding* binding,
     StringArray* array, int64_t arrow_row, int64_t i, int64_t& value_offset,
@@ -88,7 +88,7 @@ inline RowStatus MoveSingleCellToCharBuffer(
     bool convert_to_clocale = true;
 #  if defined(__APPLE__)
     convert_to_clocale = metadata_settings.use_macos_encoding;
-#  endif
+#  endif // defined(__APPLE__)
     if (convert_to_clocale) {
       // Convert to C locale string
       if (last_retrieved_arrow_row != arrow_row) {
@@ -104,7 +104,7 @@ inline RowStatus MoveSingleCellToCharBuffer(
 #else
     value = raw_value;
     size_in_bytes = raw_value_length;
-#endif
+#endif // defined(_WIN32) || defined(__APPLE__)
   }
 
   size_t remaining_length = static_cast<size_t>(size_in_bytes - value_offset);
