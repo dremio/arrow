@@ -452,7 +452,8 @@ std::optional<compute::Expression> ParquetFileFragment::EvaluateStatisticsAsExpr
     } else {
       in_range = compute::and_(std::move(lower_bound), std::move(upper_bound));
       if (may_have_null && may_have_nan) {
-        // SimplifyWithGuarantee handles NaNs for a two-sided range OR is_null(x).
+        // Upstream's SimplifyWithGuarantee (GH-55292) uses this form; the fork's
+        // does not yet.
         return compute::or_(std::move(in_range),
                             is_null(field_expr, /*nan_is_null=*/true));
       }

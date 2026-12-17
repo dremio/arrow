@@ -226,6 +226,8 @@ class PARQUET_EXPORT PrimitiveNode : public Node {
 
   ColumnOrder column_order() const { return column_order_; }
 
+  /// Throws ParquetException if `column_order` is IEEE 754 total order and the
+  /// column is not FLOAT, DOUBLE or FLOAT16.
   void SetColumnOrder(ColumnOrder column_order);
 
   int32_t type_length() const { return type_length_; }
