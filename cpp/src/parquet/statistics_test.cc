@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -2573,6 +2574,77 @@ void FuzzTotalOrderStatistics() {
 TEST(TestFloatStatistics, TotalOrderFuzz) {
   FuzzTotalOrderStatistics<FloatType>();
   FuzzTotalOrderStatistics<DoubleType>();
+}
+
+template <typename DType>
+void CheckTotalOrderMergeAcrossPages() {
+  using T = typename DType::c_type;
+  using UInt = FloatBitsType<T>;
+  auto descr = MakeTotalOrderDescriptor<DType>(Repetition::REQUIRED);
+  auto page = [&](std::vector<T> values) {
+    auto stats = MakeStatistics<DType>(descr.get());
+    stats->Update(values.data(), static_cast<int64_t>(values.size()), 0);
+    return stats;
+  };
+  auto merge = [&](const std::vector<std::shared_ptr<TypedStatistics<DType>>>& pages) {
+    auto chunk = MakeStatistics<DType>(descr.get());
+    for (const auto& stats : pages) chunk->Merge(*stats);
+    return chunk;
+  };
+  const T nan = std::numeric_limits<T>::quiet_NaN();
+  const UInt negative_zero_bits = SafeCopy<UInt>(T{-0.0});
+  const UInt positive_zero_bits = SafeCopy<UInt>(T{0.0});
+
+  // Pages {+0.0, +0.0} and {-0.0}, in both orders.
+  for (bool negative_first : {false, true}) {
+    SCOPED_TRACE(negative_first ? "{-0.0} first" : "{+0.0, +0.0} first");
+    auto positive = page({T{0.0}, T{0.0}});
+    auto negative = page({T{-0.0}});
+    auto chunk =
+        negative_first ? merge({negative, positive}) : merge({positive, negative});
+    ASSERT_TRUE(chunk->HasMinMax());
+    EXPECT_EQ(negative_zero_bits, SafeCopy<UInt>(chunk->min()));
+    EXPECT_EQ(positive_zero_bits, SafeCopy<UInt>(chunk->max()));
+    EXPECT_EQ(0, chunk->nan_count());
+  }
+
+  // Pages {NaN}, {-0.0} and {+0.0}: the numeric bounds replace the NaN bounds.
+  auto chunk = merge({page({nan}), page({T{-0.0}}), page({T{0.0}})});
+  ASSERT_TRUE(chunk->HasMinMax());
+  EXPECT_EQ(negative_zero_bits, SafeCopy<UInt>(chunk->min()));
+  EXPECT_EQ(positive_zero_bits, SafeCopy<UInt>(chunk->max()));
+  EXPECT_EQ(1, chunk->nan_count());
+}
+
+TEST(TestFloatStatistics, TotalOrderMergeAcrossPages) {
+  CheckTotalOrderMergeAcrossPages<FloatType>();
+  CheckTotalOrderMergeAcrossPages<DoubleType>();
+}
+
+TEST(TestStatistics, MergeAcrossColumnOrdersThrows) {
+  auto make_descr = [](ColumnOrder order) {
+    auto node = PrimitiveNode::Make("d", Repetition::REQUIRED, Type::DOUBLE);
+    std::static_pointer_cast<PrimitiveNode>(node)->SetColumnOrder(order);
+    return std::make_shared<ColumnDescriptor>(node, 0, 0);
+  };
+  auto type_defined_descr = make_descr(ColumnOrder::type_defined_);
+  auto ieee_descr = make_descr(ColumnOrder::ieee_754_total_order_);
+  auto undefined_descr = make_descr(ColumnOrder::undefined_);
+  auto stats = [](const ColumnDescriptor* descr, std::vector<double> values) {
+    auto result = MakeStatistics<DoubleType>(descr);
+    result->Update(values.data(), static_cast<int64_t>(values.size()), 0);
+    return result;
+  };
+  auto type_defined = stats(type_defined_descr.get(), {1, 2});
+  for (const auto& other :
+       {stats(ieee_descr.get(), {3}), stats(undefined_descr.get(), {0})}) {
+    SCOPED_TRACE(ColumnOrderToString(other->descr()->column_order().get_order()));
+    EXPECT_THROW_THAT(
+        [&]() { type_defined->Merge(*other); }, ParquetException,
+        ::testing::Property(&ParquetException::what,
+                            ::testing::HasSubstr(
+                                "Cannot merge statistics with different column orders")));
+  }
 }
 
 // ARROW-7376

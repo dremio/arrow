@@ -18,18 +18,30 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <ostream>
+#include <string>
+#include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "arrow/testing/gtest_compat.h"
 #include "arrow/util/config.h"
+#include "arrow/util/ubsan.h"
 
 #include "parquet/arrow/schema.h"
 #include "parquet/column_reader.h"
 #include "parquet/column_writer.h"
 #include "parquet/file_reader.h"
 #include "parquet/file_writer.h"
+#include "parquet/metadata.h"
+#include "parquet/page_index.h"
 #include "parquet/platform.h"
+#include "parquet/statistics.h"
 #include "parquet/test_util.h"
+#include "parquet/thrift_internal.h"
 #include "parquet/types.h"
 
 namespace parquet {
@@ -583,6 +595,277 @@ TEST(TestFileWriter, FloatingPointColumnOrder) {
   assert_orders(type_file->schema(), ColumnOrder::TYPE_DEFINED_ORDER);
 
   EXPECT_THROW_THAT([&]() { ieee_file->AppendRowGroups(*type_file); }, ParquetException,
+                    ::testing::Property(
+                        &ParquetException::what,
+                        ::testing::HasSubstr("AppendRowGroups requires equal schemas.")));
+}
+
+// ----------------------------------------------------------------------
+// IEEE 754 total order in the footer and the page index
+
+template <typename T>
+std::string EncodeFloatBits(T value) {
+  return std::string(reinterpret_cast<const char*>(&value), sizeof(value));
+}
+
+// The page index of one column chunk, as plain values.
+struct FloatPageIndex {
+  std::vector<bool> null_pages;
+  std::vector<std::string> min_values;
+  std::vector<std::string> max_values;
+  std::vector<int64_t> null_counts;
+  std::vector<int64_t> nan_counts;
+
+  bool operator==(const FloatPageIndex&) const = default;
+};
+
+void PrintTo(const FloatPageIndex& index, std::ostream* os) {
+  *os << "{null_pages=" << ::testing::PrintToString(index.null_pages)
+      << " min_values=" << ::testing::PrintToString(index.min_values)
+      << " max_values=" << ::testing::PrintToString(index.max_values)
+      << " null_counts=" << ::testing::PrintToString(index.null_counts)
+      << " nan_counts=" << ::testing::PrintToString(index.nan_counts) << "}";
+}
+
+FloatPageIndex ReadFloatPageIndex(ParquetFileReader* reader, int row_group,
+                                  int column) {
+  auto index = reader->GetPageIndexReader()->RowGroup(row_group)->GetColumnIndex(column);
+  if (index == nullptr) return {};
+  std::vector<int64_t> nan_counts;
+  if (auto counts = index->nan_counts()) {
+    nan_counts.assign(counts->begin(), counts->end());
+  }
+  return {index->null_pages(), index->encoded_min_values(), index->encoded_max_values(),
+          index->null_counts(), nan_counts};
+}
+
+// Chunk statistics of a FLOAT or DOUBLE column, as plain values.
+struct FloatChunkStatistics {
+  std::string min;
+  std::string max;
+  std::optional<int64_t> nan_count;
+  int64_t null_count;
+  int64_t num_values;
+
+  bool operator==(const FloatChunkStatistics&) const = default;
+};
+
+void PrintTo(const FloatChunkStatistics& stats, std::ostream* os) {
+  *os << "{min=" << ::testing::PrintToString(stats.min)
+      << " max=" << ::testing::PrintToString(stats.max) << " nan_count="
+      << (stats.nan_count ? std::to_string(*stats.nan_count) : "unset")
+      << " null_count=" << stats.null_count << " num_values=" << stats.num_values << "}";
+}
+
+// The chunk statistics read through the encoded and the decoded statistics.
+template <typename DType>
+std::pair<FloatChunkStatistics, FloatChunkStatistics> ReadFloatChunkStatistics(
+    const ColumnChunkMetaData& chunk) {
+  auto encoded = chunk.encoded_statistics();
+  auto decoded = std::static_pointer_cast<TypedStatistics<DType>>(chunk.statistics());
+  return {FloatChunkStatistics{encoded->min(), encoded->max(), encoded->nan_count,
+                               encoded->null_count, chunk.num_values() -
+                                                        encoded->null_count},
+          FloatChunkStatistics{EncodeFloatBits(decoded->min()),
+                               EncodeFloatBits(decoded->max()), decoded->nan_count(),
+                               decoded->null_count(), decoded->num_values()}};
+}
+
+template <typename DType>
+void WriteFloatRows(RowGroupWriter* row_group, const std::vector<int16_t>& def_levels,
+                    const std::vector<typename DType::c_type>& values) {
+  auto writer = static_cast<TypedColumnWriter<DType>*>(row_group->NextColumn());
+  writer->WriteBatch(static_cast<int64_t>(def_levels.size()), def_levels.data(),
+                     /*rep_levels=*/nullptr, values.data());
+}
+
+std::shared_ptr<GroupNode> NullableFloatAndDoubleSchema() {
+  auto float_node = std::static_pointer_cast<PrimitiveNode>(schema::Float("f"));
+  auto double_node = std::static_pointer_cast<PrimitiveNode>(schema::Double("d"));
+  float_node->SetColumnOrder(ColumnOrder::ieee_754_total_order_);
+  double_node->SetColumnOrder(ColumnOrder::ieee_754_total_order_);
+  return std::static_pointer_cast<GroupNode>(
+      GroupNode::Make("schema", Repetition::REQUIRED, {float_node, double_node}));
+}
+
+template <typename DType>
+void CheckFloatFooterRoundTrip(ParquetFileReader* reader, int column) {
+  using T = typename DType::c_type;
+  SCOPED_TRACE(column == 0 ? "FLOAT" : "DOUBLE");
+  const T nan = std::numeric_limits<T>::quiet_NaN();
+  const T negative_zero = -T{0};
+  const T positive_zero = T{0};
+  const T one = T{1};
+  auto metadata = reader->metadata();
+  ASSERT_EQ(ColumnOrder::IEEE_754_TOTAL_ORDER,
+            metadata->schema()->Column(column)->column_order().get_order());
+
+  // Row group 0: pages [NaN, null] and [-0.0, 1.0].
+  const FloatChunkStatistics row_group_0{EncodeFloatBits(negative_zero),
+                                         EncodeFloatBits(one), 1, 1, 3};
+  auto [encoded_0, decoded_0] =
+      ReadFloatChunkStatistics<DType>(*metadata->RowGroup(0)->ColumnChunk(column));
+  EXPECT_EQ(row_group_0, encoded_0);
+  EXPECT_EQ(row_group_0, decoded_0);
+  EXPECT_EQ((FloatPageIndex{{false, false},
+                            {EncodeFloatBits(nan), EncodeFloatBits(negative_zero)},
+                            {EncodeFloatBits(nan), EncodeFloatBits(one)},
+                            {1, 0},
+                            {1, 0}}),
+            ReadFloatPageIndex(reader, 0, column));
+
+  // Row group 1: pages [null, null] and [NaN, +0.0].
+  const FloatChunkStatistics row_group_1{EncodeFloatBits(positive_zero),
+                                         EncodeFloatBits(positive_zero), 1, 2, 2};
+  auto [encoded_1, decoded_1] =
+      ReadFloatChunkStatistics<DType>(*metadata->RowGroup(1)->ColumnChunk(column));
+  EXPECT_EQ(row_group_1, encoded_1);
+  EXPECT_EQ(row_group_1, decoded_1);
+  EXPECT_EQ((FloatPageIndex{{true, false},
+                            {"", EncodeFloatBits(positive_zero)},
+                            {"", EncodeFloatBits(positive_zero)},
+                            {2, 0},
+                            {0, 1}}),
+            ReadFloatPageIndex(reader, 1, column));
+}
+
+TEST(TestFileWriter, FloatingPointStatisticsFooterRoundTrip) {
+  // Dremio's native writer configuration: nullable FLOAT and DOUBLE, PLAIN,
+  // no dictionary, IEEE 754 total order, here with 2 rows per page.
+  auto properties = WriterProperties::Builder()
+                        .disable_dictionary()
+                        ->encoding(Encoding::PLAIN)
+                        ->max_rows_per_page(2)
+                        ->enable_write_page_index()
+                        ->build();
+  auto sink = CreateOutputStream();
+  auto writer =
+      ParquetFileWriter::Open(sink, NullableFloatAndDoubleSchema(), properties);
+  const float float_nan = std::numeric_limits<float>::quiet_NaN();
+  const double double_nan = std::numeric_limits<double>::quiet_NaN();
+  // Row group 0: NaN, null, -0.0, 1.0.
+  auto row_group = writer->AppendRowGroup();
+  WriteFloatRows<FloatType>(row_group, {1, 0, 1, 1}, {float_nan, -0.0f, 1.0f});
+  WriteFloatRows<DoubleType>(row_group, {1, 0, 1, 1}, {double_nan, -0.0, 1.0});
+  // Row group 1: null, null, NaN, +0.0.
+  row_group = writer->AppendRowGroup();
+  WriteFloatRows<FloatType>(row_group, {0, 0, 1, 1}, {float_nan, 0.0f});
+  WriteFloatRows<DoubleType>(row_group, {0, 0, 1, 1}, {double_nan, 0.0});
+  writer->Close();
+
+  PARQUET_ASSIGN_OR_THROW(auto buffer, sink->Finish());
+  auto reader =
+      ParquetFileReader::Open(std::make_shared<::arrow::io::BufferReader>(buffer));
+  ASSERT_EQ(2, reader->metadata()->num_row_groups());
+  CheckFloatFooterRoundTrip<FloatType>(reader.get(), 0);
+  CheckFloatFooterRoundTrip<DoubleType>(reader.get(), 1);
+}
+
+TEST(TestFileWriter, FloatingPointSchemaFromFooter) {
+  // Dremio's native writer takes the schema from a serialized footer. The column
+  // orders it carries must reach the new footer and the statistics.
+  auto write_file = [](std::shared_ptr<GroupNode> schema) {
+    auto sink = CreateOutputStream();
+    auto writer = ParquetFileWriter::Open(sink, std::move(schema));
+    auto row_group = writer->AppendRowGroup();
+    const std::vector<int16_t> def_levels{1, 1, 1};
+    WriteFloatRows<FloatType>(row_group, def_levels,
+                              {std::numeric_limits<float>::quiet_NaN(), 1.0f, -0.0f});
+    WriteFloatRows<DoubleType>(row_group, def_levels,
+                               {std::numeric_limits<double>::quiet_NaN(), 1.0, -0.0});
+    writer->Close();
+    return ParquetFileReader::Open(
+               std::make_shared<::arrow::io::BufferReader>(sink->Finish().ValueOrDie()))
+        ->metadata();
+  };
+  auto file_a = write_file(NullableFloatAndDoubleSchema());
+  const std::string serialized = file_a->SerializeToString();
+  auto footer = FileMetaData::Make(serialized.data(),
+                                   static_cast<int64_t>(serialized.size()));
+  auto file_b =
+      write_file(std::static_pointer_cast<GroupNode>(footer->schema()->schema_root()));
+
+  for (int column = 0; column < 2; ++column) {
+    SCOPED_TRACE(column == 0 ? "FLOAT" : "DOUBLE");
+    EXPECT_EQ(ColumnOrder::IEEE_754_TOTAL_ORDER,
+              file_b->schema()->Column(column)->column_order().get_order());
+    auto stats_a = file_a->RowGroup(0)->ColumnChunk(column)->encoded_statistics();
+    auto stats_b = file_b->RowGroup(0)->ColumnChunk(column)->encoded_statistics();
+    EXPECT_EQ(stats_a->min(), stats_b->min());
+    EXPECT_EQ(stats_a->max(), stats_b->max());
+    EXPECT_EQ(stats_a->nan_count, stats_b->nan_count);
+    EXPECT_EQ(1, stats_b->nan_count);
+  }
+  EXPECT_EQ(EncodeFloatBits(-0.0f),
+            file_b->RowGroup(0)->ColumnChunk(0)->encoded_statistics()->min());
+  EXPECT_EQ(EncodeFloatBits(1.0),
+            file_b->RowGroup(0)->ColumnChunk(1)->encoded_statistics()->max());
+}
+
+TEST(TestFileWriter, LegacyMinMaxOnlyForTypeDefinedFloat) {
+  // Thrift min/max are the legacy signed-order fields: a type-defined float chunk
+  // sets them, an IEEE chunk does not. Both set min_value/max_value.
+  for (auto order :
+       {ColumnOrder::TYPE_DEFINED_ORDER, ColumnOrder::IEEE_754_TOTAL_ORDER}) {
+    SCOPED_TRACE(ColumnOrderToString(order));
+    auto leaf = std::static_pointer_cast<PrimitiveNode>(schema::Double("d"));
+    leaf->SetColumnOrder(ColumnOrder(order));
+    auto sink = CreateOutputStream();
+    auto writer = ParquetFileWriter::Open(
+        sink, std::static_pointer_cast<GroupNode>(
+                  GroupNode::Make("schema", Repetition::REQUIRED, {leaf})));
+    WriteFloatRows<DoubleType>(writer->AppendRowGroup(), {1, 1}, {-1.0, 2.0});
+    writer->Close();
+
+    const std::string serialized = writer->metadata()->SerializeToString();
+    format::FileMetaData thrift_metadata;
+    ThriftDeserializer(default_reader_properties())
+        .DeserializeMessage(reinterpret_cast<const uint8_t*>(serialized.data()),
+                            static_cast<int64_t>(serialized.size()), &thrift_metadata);
+    const auto& statistics =
+        thrift_metadata.row_groups[0].columns[0].meta_data.statistics;
+    const bool type_defined = order == ColumnOrder::TYPE_DEFINED_ORDER;
+    EXPECT_EQ(type_defined, statistics.__isset.min);
+    EXPECT_EQ(type_defined, statistics.__isset.max);
+    ASSERT_TRUE(statistics.__isset.min_value);
+    ASSERT_TRUE(statistics.__isset.max_value);
+    EXPECT_EQ(EncodeFloatBits(-1.0), statistics.min_value);
+    EXPECT_EQ(EncodeFloatBits(2.0), statistics.max_value);
+    if (type_defined) {
+      EXPECT_EQ(EncodeFloatBits(-1.0), statistics.min);
+      EXPECT_EQ(EncodeFloatBits(2.0), statistics.max);
+    }
+  }
+}
+
+TEST(TestFileWriter, AppendRowGroupsRejectsMissingColumnOrders) {
+  // A footer without column_orders (UNDEFINED) does not equal a TYPE_DEFINED one.
+  auto leaf = std::static_pointer_cast<PrimitiveNode>(schema::Int64("i"));
+  auto sink = CreateOutputStream();
+  auto writer = ParquetFileWriter::Open(
+      sink, std::static_pointer_cast<GroupNode>(
+                GroupNode::Make("schema", Repetition::REQUIRED, {leaf})));
+  WriteFloatRows<Int64Type>(writer->AppendRowGroup(), {1}, {1});
+  writer->Close();
+  auto type_defined = writer->metadata();
+  ASSERT_EQ(ColumnOrder::TYPE_DEFINED_ORDER,
+            type_defined->schema()->Column(0)->column_order().get_order());
+
+  const std::string serialized = type_defined->SerializeToString();
+  format::FileMetaData thrift_metadata;
+  ThriftDeserializer(default_reader_properties())
+      .DeserializeMessage(reinterpret_cast<const uint8_t*>(serialized.data()),
+                          static_cast<int64_t>(serialized.size()), &thrift_metadata);
+  thrift_metadata.column_orders.clear();
+  thrift_metadata.__isset.column_orders = false;
+  const std::string legacy_serialized{
+      ThriftSerializer().SerializeToString(&thrift_metadata)};
+  auto legacy = FileMetaData::Make(legacy_serialized.data(),
+                                   static_cast<int64_t>(legacy_serialized.size()));
+  ASSERT_EQ(ColumnOrder::UNDEFINED,
+            legacy->schema()->Column(0)->column_order().get_order());
+
+  EXPECT_THROW_THAT([&]() { type_defined->AppendRowGroups(*legacy); }, ParquetException,
                     ::testing::Property(
                         &ParquetException::what,
                         ::testing::HasSubstr("AppendRowGroups requires equal schemas.")));

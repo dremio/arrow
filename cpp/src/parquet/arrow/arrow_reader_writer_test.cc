@@ -3817,6 +3817,16 @@ void CheckFloatingDictionaryBits(const std::array<UInt, 5>& dictionary_bits) {
             metadata->schema()->Column(0)->column_order().get_order());
   auto statistics = metadata->RowGroup(0)->ColumnChunk(0)->statistics();
   ASSERT_EQ(3, statistics->nan_count());
+  // The non-NaN values are +0.0, -0.0 and 1.0: min -0.0, max 1.0.
+  using ParquetDType = std::conditional_t<std::is_same_v<Value, float>,
+                                          ::parquet::FloatType, ::parquet::DoubleType>;
+  auto typed_statistics =
+      std::static_pointer_cast<TypedStatistics<ParquetDType>>(statistics);
+  ASSERT_TRUE(typed_statistics->HasMinMax());
+  EXPECT_EQ(dictionary_bits[3], ::arrow::util::SafeCopy<UInt>(typed_statistics->min()));
+  EXPECT_EQ(dictionary_bits[4], ::arrow::util::SafeCopy<UInt>(typed_statistics->max()));
+  EXPECT_EQ(0, statistics->null_count());
+  EXPECT_EQ(6, statistics->num_values());
 
   auto column_index =
       parquet_reader->GetPageIndexReader()->RowGroup(0)->GetColumnIndex(0);
@@ -3825,6 +3835,13 @@ void CheckFloatingDictionaryBits(const std::array<UInt, 5>& dictionary_bits) {
   ASSERT_TRUE(nan_counts.has_value());
   ASSERT_EQ(1U, nan_counts->size());
   EXPECT_EQ(3, (*nan_counts)[0]);
+  auto encode = [](UInt bits) {
+    return std::string(reinterpret_cast<const char*>(&bits), sizeof(bits));
+  };
+  EXPECT_EQ(std::vector<std::string>{encode(dictionary_bits[3])},
+            column_index->encoded_min_values());
+  EXPECT_EQ(std::vector<std::string>{encode(dictionary_bits[4])},
+            column_index->encoded_max_values());
 
   std::unique_ptr<FileReader> arrow_reader;
   FileReaderBuilder builder;
