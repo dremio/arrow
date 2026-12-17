@@ -45,6 +45,7 @@
 #include "parquet/exception.h"
 #include "parquet/platform.h"
 #include "parquet/schema.h"
+#include "parquet/schema_internal.h"
 #include "parquet/statistics_internal.h"
 #include "parquet/types.h"
 #include "parquet/visit_type_inline.h"
@@ -1043,7 +1044,10 @@ class TypedStatisticsImpl : public TypedStatistics<DType> {
     } else {
       has_null_count_ = false;
     }
-    statistics_.nan_count = nan_count;
+    // Only FLOAT, DOUBLE and FLOAT16 columns may carry a NaN count.
+    if (schema::IsFloatingPointType(*descr)) {
+      statistics_.nan_count = nan_count;
+    }
     if (has_distinct_count) {
       SetDistinctCount(distinct_count);
     } else {
@@ -1394,6 +1398,19 @@ class TypedStatisticsImpl : public TypedStatistics<DType> {
       if (descr_->column_order().get_order() == ColumnOrder::IEEE_754_TOTAL_ORDER) {
         DCHECK((!std::same_as<DType, FLBAType>) ||
                logical_type_ == LogicalType::Type::FLOAT16);
+        // Ignore caller input that is not a valid pair of bounds: a missing
+        // FLOAT16 value, a NaN with a non-NaN, or a max below the min.
+        if constexpr (std::same_as<DType, FLBAType>) {
+          if (min_max.first.ptr == nullptr || min_max.second.ptr == nullptr) {
+            return;
+          }
+        }
+        const auto min = ToArrowFloat(min_max.first);
+        const auto max = ToArrowFloat(min_max.second);
+        if (IsNaNValue(min) != IsNaNValue(max) ||
+            std::is_lt(TotalOrderCompare(max, min))) {
+          return;
+        }
         std::optional<std::pair<T, T>> bounds;
         if (has_min_max_) {
           bounds.emplace(min_, max_);

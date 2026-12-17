@@ -1948,6 +1948,42 @@ TEST(TestFloatStatistics, UnknownOrderDoesNotClaimZeroNaNs) {
   EXPECT_FALSE(stats->Encode().nan_count.has_value());
 }
 
+TEST(TestFloatStatistics, TotalOrderRejectsInvalidBounds) {
+  auto node = PrimitiveNode::Make("f", Repetition::REQUIRED, Type::DOUBLE);
+  ColumnDescriptor descr(node, 0, 0);
+  ASSERT_EQ(ColumnOrder::IEEE_754_TOTAL_ORDER, descr.column_order().get_order());
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const std::vector<std::pair<double, double>> invalid{{5, 1}, {nan, 1}, {1, nan}};
+  for (auto [min, max] : invalid) {
+    auto stats = MakeStatistics<DoubleType>(&descr);
+    stats->SetMinMax(min, max);
+    EXPECT_FALSE(stats->HasMinMax()) << "SetMinMax(" << min << ", " << max << ")";
+  }
+
+  // A FLOAT16 bound without data.
+  auto float16_node = PrimitiveNode::Make("h", Repetition::REQUIRED,
+                                          LogicalType::Float16(),
+                                          Type::FIXED_LEN_BYTE_ARRAY, 2);
+  ColumnDescriptor float16_descr(float16_node, 0, 0);
+  ASSERT_EQ(ColumnOrder::IEEE_754_TOTAL_ORDER,
+            float16_descr.column_order().get_order());
+  auto float16_stats = MakeStatistics<FLBAType>(&float16_descr);
+  float16_stats->SetMinMax(FLBA{}, FLBA{});
+  EXPECT_FALSE(float16_stats->HasMinMax());
+}
+
+TEST(TestStatistics, NonFloatColumnReadsNoNaNCount) {
+  // Only FLOAT, DOUBLE and FLOAT16 columns may carry a NaN count.
+  auto node = PrimitiveNode::Make("i", Repetition::OPTIONAL, Type::INT32);
+  ColumnDescriptor descr(node, 1, 0);
+  EncodedStatistics encoded;
+  encoded.set_null_count(1);
+  encoded.set_nan_count(3);
+  auto stats = Statistics::Make(&descr, &encoded, /*num_values=*/10);
+  EXPECT_EQ(std::nullopt, stats->nan_count());
+  EXPECT_FALSE(stats->Encode().nan_count.has_value());
+}
+
 TEST(TestFloatStatistics, SlicedNullableArrowArray) {
   auto values =
       ::arrow::ArrayFromJSON(::arrow::float64(), "[99.0, null, NaN, 5.0, null, -8.0]");
