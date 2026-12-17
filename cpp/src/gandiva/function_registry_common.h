@@ -226,43 +226,43 @@ typedef std::unordered_map<const FunctionSignature*, const NativeFunction*, KeyH
                  ARROW_STRINGIFY(NAME##WithSeed_##TYPE))
 
 // HashSHA1 functions that :
-// - NULL handling is of type NULL_NEVER
+// - NULL handling is of type NULL_IF_NULL
 // - can return errors
 //
 // The function name includes the base name & input type name. gdv_fn_sha1_float64
-#define HASH_SHA1_NULL_NEVER(NAME, ALIASES, TYPE)                        \
+#define HASH_SHA1_NULL_IF_NULL(NAME, ALIASES, TYPE)                      \
   NativeFunction(#NAME, {"sha", "sha1"}, DataTypeVector{TYPE()}, utf8(), \
-                 kResultNullNever, ARROW_STRINGIFY(gdv_fn_sha1_##TYPE),  \
+                 kResultNullIfNull, ARROW_STRINGIFY(gdv_fn_sha1_##TYPE), \
                  NativeFunction::kNeedsContext | NativeFunction::kCanReturnErrors)
 
 // HashSHA512 functions that :
-// - NULL handling is of type NULL_NEVER
+// - NULL handling is of type NULL_IF_NULL
 // - can return errors
 //
 // The function name includes the base name & input type name. gdv_fn_sha512_float64
-#define HASH_SHA512_NULL_NEVER(NAME, ALIASES, TYPE)                                   \
-  NativeFunction(#NAME, {"sha512"}, DataTypeVector{TYPE()}, utf8(), kResultNullNever, \
-                 ARROW_STRINGIFY(gdv_fn_sha512_##TYPE),                               \
+#define HASH_SHA512_NULL_IF_NULL(NAME, ALIASES, TYPE)                                  \
+  NativeFunction(#NAME, {"sha512"}, DataTypeVector{TYPE()}, utf8(), kResultNullIfNull, \
+                 ARROW_STRINGIFY(gdv_fn_sha512_##TYPE),                                \
                  NativeFunction::kNeedsContext | NativeFunction::kCanReturnErrors)
 
 // HashSHA256 functions that :
-// - NULL handling is of type NULL_NEVER
+// - NULL handling is of type NULL_IF_NULL
 // - can return errors
 //
 // The function name includes the base name & input type name. gdv_fn_sha256_float64
-#define HASH_SHA256_NULL_NEVER(NAME, ALIASES, TYPE)                                   \
-  NativeFunction(#NAME, {"sha256"}, DataTypeVector{TYPE()}, utf8(), kResultNullNever, \
-                 ARROW_STRINGIFY(gdv_fn_sha256_##TYPE),                               \
+#define HASH_SHA256_NULL_IF_NULL(NAME, ALIASES, TYPE)                                  \
+  NativeFunction(#NAME, {"sha256"}, DataTypeVector{TYPE()}, utf8(), kResultNullIfNull, \
+                 ARROW_STRINGIFY(gdv_fn_sha256_##TYPE),                                \
                  NativeFunction::kNeedsContext | NativeFunction::kCanReturnErrors)
 
 // HashMD5 functions that :
-// - NULL handling is of type NULL_NEVER
+// - NULL handling is of type NULL_IF_NULL
 // - can return errors
 //
 // The function name includes the base name & input type name. gdv_fn_md5_float64
-#define HASH_MD5_NULL_NEVER(NAME, ALIASES, TYPE)                                   \
-  NativeFunction(#NAME, {"md5"}, DataTypeVector{TYPE()}, utf8(), kResultNullNever, \
-                 ARROW_STRINGIFY(gdv_fn_md5_##TYPE),                               \
+#define HASH_MD5_NULL_IF_NULL(NAME, ALIASES, TYPE)                                  \
+  NativeFunction(#NAME, {"md5"}, DataTypeVector{TYPE()}, utf8(), kResultNullIfNull, \
+                 ARROW_STRINGIFY(gdv_fn_md5_##TYPE),                                \
                  NativeFunction::kNeedsContext | NativeFunction::kCanReturnErrors)
 
 // Iterate the inner macro over all numeric types
