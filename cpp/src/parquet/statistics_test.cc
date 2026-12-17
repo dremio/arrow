@@ -428,8 +428,8 @@ TEST(Comparison, TotalOrderKeyFollowsSpecOrder) {
       for (size_t j = 0; j < ordered_bits.size(); ++j) {
         const auto key_i = key_of(ordered_bits[i]);
         const auto key_j = key_of(ordered_bits[j]);
-        EXPECT_EQ(i < j, key_i < key_j) << std::hex << "bit patterns "
-                                        << ordered_bits[i] << " and " << ordered_bits[j];
+        EXPECT_EQ(i < j, key_i < key_j) << std::hex << "bit patterns " << ordered_bits[i]
+                                        << " and " << ordered_bits[j];
         EXPECT_EQ(ordered_bits[i] == ordered_bits[j], key_i == key_j)
             << std::hex << "bit patterns " << ordered_bits[i] << " and "
             << ordered_bits[j];
@@ -438,24 +438,23 @@ TEST(Comparison, TotalOrderKeyFollowsSpecOrder) {
   };
   // FLOAT: -qNaN(2), -qNaN(1), -inf, -max, -1, -min subnormal, -0, +0,
   //        +min subnormal, +1, +max, +inf, +qNaN(1), +qNaN(2).
-  check(std::array<uint32_t, 14>{0xffc00002, 0xffc00001, 0xff800000, 0xff7fffff,
-                                 0xbf800000, 0x80000001, 0x80000000, 0x00000000,
-                                 0x00000001, 0x3f800000, 0x7f7fffff, 0x7f800000,
-                                 0x7fc00001, 0x7fc00002},
-        [](uint32_t bits) {
-          return internal::TotalOrderKey<int32_t>(SafeCopy<float>(bits));
-        });
+  check(
+      std::array<uint32_t, 14>{0xffc00002, 0xffc00001, 0xff800000, 0xff7fffff, 0xbf800000,
+                               0x80000001, 0x80000000, 0x00000000, 0x00000001, 0x3f800000,
+                               0x7f7fffff, 0x7f800000, 0x7fc00001, 0x7fc00002},
+      [](uint32_t bits) {
+        return internal::TotalOrderKey<int32_t>(SafeCopy<float>(bits));
+      });
   // DOUBLE, in the same order.
-  check(std::array<uint64_t, 14>{0xfff8000000000002, 0xfff8000000000001,
-                                 0xfff0000000000000, 0xffefffffffffffff,
-                                 0xbff0000000000000, 0x8000000000000001,
-                                 0x8000000000000000, 0x0000000000000000,
-                                 0x0000000000000001, 0x3ff0000000000000,
-                                 0x7fefffffffffffff, 0x7ff0000000000000,
-                                 0x7ff8000000000001, 0x7ff8000000000002},
-        [](uint64_t bits) {
-          return internal::TotalOrderKey<int64_t>(SafeCopy<double>(bits));
-        });
+  check(
+      std::array<uint64_t, 14>{0xfff8000000000002, 0xfff8000000000001, 0xfff0000000000000,
+                               0xffefffffffffffff, 0xbff0000000000000, 0x8000000000000001,
+                               0x8000000000000000, 0x0000000000000000, 0x0000000000000001,
+                               0x3ff0000000000000, 0x7fefffffffffffff, 0x7ff0000000000000,
+                               0x7ff8000000000001, 0x7ff8000000000002},
+      [](uint64_t bits) {
+        return internal::TotalOrderKey<int64_t>(SafeCopy<double>(bits));
+      });
 }
 
 // ----------------------------------------------------------------------
@@ -2001,12 +2000,10 @@ TEST(TestFloatStatistics, TotalOrderRejectsInvalidBounds) {
   }
 
   // A FLOAT16 bound without data.
-  auto float16_node = PrimitiveNode::Make("h", Repetition::REQUIRED,
-                                          LogicalType::Float16(),
-                                          Type::FIXED_LEN_BYTE_ARRAY, 2);
+  auto float16_node = PrimitiveNode::Make(
+      "h", Repetition::REQUIRED, LogicalType::Float16(), Type::FIXED_LEN_BYTE_ARRAY, 2);
   ColumnDescriptor float16_descr(float16_node, 0, 0);
-  ASSERT_EQ(ColumnOrder::IEEE_754_TOTAL_ORDER,
-            float16_descr.column_order().get_order());
+  ASSERT_EQ(ColumnOrder::IEEE_754_TOTAL_ORDER, float16_descr.column_order().get_order());
   auto float16_stats = MakeStatistics<FLBAType>(&float16_descr);
   float16_stats->SetMinMax(FLBA{}, FLBA{});
   EXPECT_FALSE(float16_stats->HasMinMax());
@@ -2340,8 +2337,8 @@ std::string CheckFloatFuzzCase(const FloatFuzzCase<typename DType::c_type>& fuzz
                         ->enable_write_page_index()
                         ->build();
   auto file_writer = ParquetFileWriter::Open(sink, schema, properties);
-  auto column_writer = static_cast<TypedColumnWriter<DType>*>(
-      file_writer->AppendRowGroup()->NextColumn());
+  auto column_writer =
+      static_cast<TypedColumnWriter<DType>*>(file_writer->AppendRowGroup()->NextColumn());
   for (const auto& call : fuzz_case.calls) {
     const auto num_slots = static_cast<int64_t>(call.values.size());
     std::vector<int16_t> def_levels(num_slots);
@@ -2367,8 +2364,8 @@ std::string CheckFloatFuzzCase(const FloatFuzzCase<typename DType::c_type>& fuzz
   }
   auto chunk = metadata->RowGroup(0)->ColumnChunk(0);
   if (chunk->is_stats_set()) {
-    auto chunk_stats = std::static_pointer_cast<TypedStatistics<DType>>(
-        chunk->statistics());
+    auto chunk_stats =
+        std::static_pointer_cast<TypedStatistics<DType>>(chunk->statistics());
     // Read statistics do not carry num_values.
     auto expected = MakeStatistics<DType>(descr.get());
     expected->Merge(*reference);
@@ -2420,8 +2417,7 @@ std::string CheckFloatFuzzCase(const FloatFuzzCase<typename DType::c_type>& fuzz
         std::memcpy(&value, encoded.data(), sizeof(T));
         return DescribeFloat(value);
       };
-      ss << page << " min/max: expected "
-         << DescribeFloat(page_reference->min()) << " / "
+      ss << page << " min/max: expected " << DescribeFloat(page_reference->min()) << " / "
          << DescribeFloat(page_reference->max()) << ", actual "
          << decode(column_index->encoded_min_values()[p]) << " / "
          << decode(column_index->encoded_max_values()[p]) << "\n";
@@ -2534,11 +2530,17 @@ class FloatFuzzGenerator {
     FloatFuzzCall<T> call;
     // Lengths around the lane width, run boundaries and the write batch size.
     const int64_t length =
-        Coin(0.7) ? Pick<int64_t>({0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63,
-                                   64, 65, 1023, 1024, 1025, 2047, 2048, 2049, 4097})
+        Coin(0.7) ? Pick<int64_t>({0,    1,    2,    3,    4,    5,    7,   8,  9,
+                                   15,   16,   17,   31,   32,   33,   63,  64, 65,
+                                   1023, 1024, 1025, 2047, 2048, 2049, 4097})
                   : Uniform(0, 2100);
-    enum { kMixed, kAllNaN, kZeros, kNoNaN, kRepeated } value_mode =
-        Pick({kMixed, kMixed, kMixed, kAllNaN, kZeros, kNoNaN, kRepeated});
+    enum {
+      kMixed,
+      kAllNaN,
+      kZeros,
+      kNoNaN,
+      kRepeated
+    } value_mode = Pick({kMixed, kMixed, kMixed, kAllNaN, kZeros, kNoNaN, kRepeated});
     const T repeated = NextValue();
     const double null_probability = Pick({0.0, 0.0, 0.0, 0.1, 0.5, 0.9, 1.0});
     const bool null_runs = Coin(0.3);
@@ -2642,8 +2644,9 @@ void FuzzTotalOrderStatistics() {
     const std::string diff = CheckFloatFuzzCase<DType>(fuzz_case);
     if (diff.empty()) continue;
     const auto minimal = ShrinkFloatFuzzCase<DType>(fuzz_case);
-    FAIL() << FloatTypeName<DType>() << " fast path differs from the reference, seed="
-           << seed << " iteration=" << iteration << "\n"
+    FAIL() << FloatTypeName<DType>()
+           << " fast path differs from the reference, seed=" << seed
+           << " iteration=" << iteration << "\n"
            << DescribeFuzzCase(fuzz_case) << diff << "minimal failing case:\n"
            << DescribeFuzzCase(minimal) << CheckFloatFuzzCase<DType>(minimal);
   }

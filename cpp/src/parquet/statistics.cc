@@ -1347,8 +1347,8 @@ class TypedStatisticsImpl : public TypedStatistics<DType> {
       if constexpr (!std::same_as<DType, FLBAType>) {
         if (descr_->column_order().get_order() == ColumnOrder::IEEE_754_TOTAL_ORDER) {
           int64_t nan_count = 0;
-          auto bounds = TotalOrderBounds(values, length, valid_bits, valid_bits_offset,
-                                         &nan_count);
+          auto bounds =
+              TotalOrderBounds(values, length, valid_bits, valid_bits_offset, &nan_count);
           if (statistics_.nan_count.has_value()) {
             *statistics_.nan_count += nan_count;
           }

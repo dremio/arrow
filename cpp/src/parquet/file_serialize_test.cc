@@ -627,8 +627,7 @@ void PrintTo(const FloatPageIndex& index, std::ostream* os) {
       << " nan_counts=" << ::testing::PrintToString(index.nan_counts) << "}";
 }
 
-FloatPageIndex ReadFloatPageIndex(ParquetFileReader* reader, int row_group,
-                                  int column) {
+FloatPageIndex ReadFloatPageIndex(ParquetFileReader* reader, int row_group, int column) {
   auto index = reader->GetPageIndexReader()->RowGroup(row_group)->GetColumnIndex(column);
   if (index == nullptr) return {};
   std::vector<int64_t> nan_counts;
@@ -652,8 +651,8 @@ struct FloatChunkStatistics {
 
 void PrintTo(const FloatChunkStatistics& stats, std::ostream* os) {
   *os << "{min=" << ::testing::PrintToString(stats.min)
-      << " max=" << ::testing::PrintToString(stats.max) << " nan_count="
-      << (stats.nan_count ? std::to_string(*stats.nan_count) : "unset")
+      << " max=" << ::testing::PrintToString(stats.max)
+      << " nan_count=" << (stats.nan_count ? std::to_string(*stats.nan_count) : "unset")
       << " null_count=" << stats.null_count << " num_values=" << stats.num_values << "}";
 }
 
@@ -663,12 +662,12 @@ std::pair<FloatChunkStatistics, FloatChunkStatistics> ReadFloatChunkStatistics(
     const ColumnChunkMetaData& chunk) {
   auto encoded = chunk.encoded_statistics();
   auto decoded = std::static_pointer_cast<TypedStatistics<DType>>(chunk.statistics());
-  return {FloatChunkStatistics{encoded->min(), encoded->max(), encoded->nan_count,
-                               encoded->null_count, chunk.num_values() -
-                                                        encoded->null_count},
-          FloatChunkStatistics{EncodeFloatBits(decoded->min()),
-                               EncodeFloatBits(decoded->max()), decoded->nan_count(),
-                               decoded->null_count(), decoded->num_values()}};
+  return {
+      FloatChunkStatistics{encoded->min(), encoded->max(), encoded->nan_count,
+                           encoded->null_count, chunk.num_values() - encoded->null_count},
+      FloatChunkStatistics{EncodeFloatBits(decoded->min()),
+                           EncodeFloatBits(decoded->max()), decoded->nan_count(),
+                           decoded->null_count(), decoded->num_values()}};
 }
 
 template <typename DType>
@@ -739,8 +738,7 @@ TEST(TestFileWriter, FloatingPointStatisticsFooterRoundTrip) {
                         ->enable_write_page_index()
                         ->build();
   auto sink = CreateOutputStream();
-  auto writer =
-      ParquetFileWriter::Open(sink, NullableFloatAndDoubleSchema(), properties);
+  auto writer = ParquetFileWriter::Open(sink, NullableFloatAndDoubleSchema(), properties);
   const float float_nan = std::numeric_limits<float>::quiet_NaN();
   const double double_nan = std::numeric_limits<double>::quiet_NaN();
   // Row group 0: NaN, null, -0.0, 1.0.
@@ -780,8 +778,8 @@ TEST(TestFileWriter, FloatingPointSchemaFromFooter) {
   };
   auto file_a = write_file(NullableFloatAndDoubleSchema());
   const std::string serialized = file_a->SerializeToString();
-  auto footer = FileMetaData::Make(serialized.data(),
-                                   static_cast<int64_t>(serialized.size()));
+  auto footer =
+      FileMetaData::Make(serialized.data(), static_cast<int64_t>(serialized.size()));
   auto file_b =
       write_file(std::static_pointer_cast<GroupNode>(footer->schema()->schema_root()));
 
@@ -811,9 +809,9 @@ TEST(TestFileWriter, LegacyMinMaxOnlyForTypeDefinedFloat) {
     auto leaf = std::static_pointer_cast<PrimitiveNode>(schema::Double("d"));
     leaf->SetColumnOrder(ColumnOrder(order));
     auto sink = CreateOutputStream();
-    auto writer = ParquetFileWriter::Open(
-        sink, std::static_pointer_cast<GroupNode>(
-                  GroupNode::Make("schema", Repetition::REQUIRED, {leaf})));
+    auto writer =
+        ParquetFileWriter::Open(sink, std::static_pointer_cast<GroupNode>(GroupNode::Make(
+                                          "schema", Repetition::REQUIRED, {leaf})));
     WriteFloatRows<DoubleType>(writer->AppendRowGroup(), {1, 1}, {-1.0, 2.0});
     writer->Close();
 
@@ -842,9 +840,9 @@ TEST(TestFileWriter, AppendRowGroupsRejectsMissingColumnOrders) {
   // A footer without column_orders (UNDEFINED) does not equal a TYPE_DEFINED one.
   auto leaf = std::static_pointer_cast<PrimitiveNode>(schema::Int64("i"));
   auto sink = CreateOutputStream();
-  auto writer = ParquetFileWriter::Open(
-      sink, std::static_pointer_cast<GroupNode>(
-                GroupNode::Make("schema", Repetition::REQUIRED, {leaf})));
+  auto writer =
+      ParquetFileWriter::Open(sink, std::static_pointer_cast<GroupNode>(GroupNode::Make(
+                                        "schema", Repetition::REQUIRED, {leaf})));
   WriteFloatRows<Int64Type>(writer->AppendRowGroup(), {1}, {1});
   writer->Close();
   auto type_defined = writer->metadata();
