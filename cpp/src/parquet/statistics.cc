@@ -1293,6 +1293,8 @@ class TypedStatisticsImpl : public TypedStatistics<DType> {
     } else if constexpr (!IsOneOf<DType, FloatType, DoubleType>::value) {
       this->statistics_.nan_count.reset();
     }
+    // Without a comparator no values are inspected, so NaNs are not counted.
+    if (comparator_ == nullptr) this->statistics_.nan_count.reset();
   }
 
   template <ColumnOrder::type column_order, typename VisitValues>

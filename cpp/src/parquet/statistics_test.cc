@@ -1935,6 +1935,19 @@ TEST(TestFloatStatistics, TotalOrder) {
                                         uint64_t{0x7ff8000000000001});
 }
 
+TEST(TestFloatStatistics, UnknownOrderDoesNotClaimZeroNaNs) {
+  // Without a comparator the values are not inspected, so no NaN count is known.
+  auto node = PrimitiveNode::Make("f", Repetition::REQUIRED, Type::DOUBLE);
+  std::static_pointer_cast<PrimitiveNode>(node)->SetColumnOrder(ColumnOrder::unknown_);
+  ColumnDescriptor descr(node, 0, 0);
+  auto stats = MakeStatistics<DoubleType>(&descr);
+  std::array<double, 2> values{std::numeric_limits<double>::quiet_NaN(), 1.0};
+  stats->Update(values, /*null_count=*/0);
+  EXPECT_FALSE(stats->HasMinMax());
+  EXPECT_EQ(std::nullopt, stats->nan_count());
+  EXPECT_FALSE(stats->Encode().nan_count.has_value());
+}
+
 TEST(TestFloatStatistics, SlicedNullableArrowArray) {
   auto values =
       ::arrow::ArrayFromJSON(::arrow::float64(), "[99.0, null, NaN, 5.0, null, -8.0]");
