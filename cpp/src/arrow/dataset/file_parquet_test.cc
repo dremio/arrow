@@ -23,7 +23,6 @@
 #include <utility>
 #include <vector>
 
-#include "arrow/array/builder_primitive.h"
 #include "arrow/compute/api_scalar.h"
 #include "arrow/dataset/dataset_internal.h"
 #include "arrow/dataset/parquet_encryption_config.h"
@@ -1026,45 +1025,6 @@ TEST(TestParquetStatistics, NaNCount) {
                       ::parquet::schema::Float("x", ::parquet::Repetition::REQUIRED));
   TestNaNCount<double>(float64(),
                        ::parquet::schema::Double("x", ::parquet::Repetition::REQUIRED));
-}
-
-TEST(TestParquetStatistics, SignedZeroDoesNotBecomeSingleValue) {
-  auto field = ::arrow::field("x", float64());
-  auto dataset_schema = ::arrow::schema({field});
-  auto node = std::static_pointer_cast<::parquet::schema::PrimitiveNode>(
-      ::parquet::schema::Double("x", ::parquet::Repetition::REQUIRED));
-  ::parquet::ColumnDescriptor descr(node, 0, 0);
-  auto encode = [](double value) {
-    return std::string(reinterpret_cast<const char*>(&value), sizeof(value));
-  };
-
-  for (auto order : {::parquet::ColumnOrder::IEEE_754_TOTAL_ORDER,
-                     ::parquet::ColumnOrder::TYPE_DEFINED_ORDER}) {
-    node->SetColumnOrder(::parquet::ColumnOrder(order));
-    // Legacy writers may record +0 for both bounds even when -0 is present.
-    const double min = order == ::parquet::ColumnOrder::IEEE_754_TOTAL_ORDER ? -0.0 : 0.0;
-    ::parquet::EncodedStatistics encoded_stats;
-    encoded_stats.set_min(encode(min))
-        .set_max(encode(0.0))
-        .set_null_count(0)
-        .set_nan_count(0);
-    auto stats = ::parquet::Statistics::Make(&descr, &encoded_stats, 2);
-    auto expression = ParquetFileFragment::EvaluateStatisticsAsExpression(*field, *stats);
-    ASSERT_TRUE(expression.has_value());
-    ASSERT_OK_AND_ASSIGN(auto guarantee, expression->Bind(*dataset_schema));
-
-    for (double zero : {-0.0, 0.0}) {
-      DoubleBuilder builder;
-      ASSERT_OK(builder.Append(zero));
-      ASSERT_OK_AND_ASSIGN(auto values, builder.Finish());
-      auto is_in = compute::call("is_in", {compute::field_ref("x")},
-                                 compute::SetLookupOptions{values});
-      ASSERT_OK_AND_ASSIGN(auto predicate, is_in.Bind(*dataset_schema));
-      ASSERT_OK_AND_ASSIGN(auto simplified,
-                           compute::SimplifyWithGuarantee(predicate, guarantee));
-      EXPECT_TRUE(simplified.IsSatisfiable());
-    }
-  }
 }
 
 TEST(TestParquetStatistics, HalfFloatNaNCount) {

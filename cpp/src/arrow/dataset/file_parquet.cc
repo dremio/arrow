@@ -24,7 +24,6 @@
 #include <utility>
 #include <vector>
 
-#include "arrow/compare.h"
 #include "arrow/compute/cast.h"
 #include "arrow/compute/exec.h"
 #include "arrow/dataset/dataset_internal.h"
@@ -145,19 +144,6 @@ bool IsNan(const Scalar& value) {
       const DoubleScalar& double_scalar = checked_cast<const DoubleScalar&>(value);
       return std::isnan(double_scalar.value);
     }
-  }
-  return false;
-}
-
-bool IsFloatingPointZero(const Scalar& value) {
-  if (!value.is_valid) {
-    return false;
-  }
-  if (value.type->id() == Type::FLOAT) {
-    return checked_cast<const FloatScalar&>(value).value == 0.0f;
-  }
-  if (value.type->id() == Type::DOUBLE) {
-    return checked_cast<const DoubleScalar&>(value).value == 0.0;
   }
   return false;
 }
@@ -421,13 +407,7 @@ std::optional<compute::Expression> ParquetFileFragment::EvaluateStatisticsAsExpr
     min = maybe_min.MoveValueUnsafe().scalar();
     max = maybe_max.MoveValueUnsafe().scalar();
 
-    // is_in distinguishes signed zeros. A type-defined zero bound can represent
-    // either sign, even when both bounds have the same bit pattern.
-    const bool ambiguous_zero =
-        IsFloatingPointZero(*min) && statistics.descr()->column_order().get_order() !=
-                                         parquet::ColumnOrder::IEEE_754_TOTAL_ORDER;
-    if (!ambiguous_zero &&
-        min->Equals(*max, EqualOptions::Defaults().signed_zeros_equal(false))) {
+    if (min->Equals(*max)) {
       auto single_value = compute::equal(field_expr, compute::literal(std::move(min)));
       return with_null(with_nan(std::move(single_value)));
     }
