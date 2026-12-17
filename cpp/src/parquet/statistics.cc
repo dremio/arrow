@@ -815,6 +815,128 @@ class FloatingValueSummary {
   std::optional<std::pair<T, T>> bounds_;
 };
 
+// Numeric bounds and NaN count of float values. NaN fails every comparison, so
+// it never replaces a bound. Independent lanes let the compiler vectorize the
+// loop.
+template <typename T>
+class NumericBounds {
+ public:
+  NumericBounds() {
+    std::fill_n(min_, kLanes, std::numeric_limits<T>::infinity());
+    std::fill_n(max_, kLanes, -std::numeric_limits<T>::infinity());
+  }
+
+  void Add(const T* values, int64_t length) {
+    T min[kLanes];
+    T max[kLanes];
+    std::copy_n(min_, kLanes, min);
+    std::copy_n(max_, kLanes, max);
+    int64_t nan_count = 0;
+    auto update = [&](int lane, T value) {
+      nan_count += value != value;
+      min[lane] = value < min[lane] ? value : min[lane];
+      max[lane] = value > max[lane] ? value : max[lane];
+    };
+    int64_t i = 0;
+    for (; i + kLanes <= length; i += kLanes) {
+      T block[kLanes];
+      std::memcpy(block, values + i, sizeof(block));
+      for (int lane = 0; lane < kLanes; ++lane) {
+        update(lane, block[lane]);
+      }
+    }
+    for (; i < length; ++i) {
+      update(0, SafeLoad(values + i));
+    }
+    std::copy_n(min, kLanes, min_);
+    std::copy_n(max, kLanes, max_);
+    nan_count_ += nan_count;
+    num_values_ += length;
+  }
+
+  T min() const { return *std::min_element(min_, min_ + kLanes); }
+  T max() const { return *std::max_element(max_, max_ + kLanes); }
+  int64_t nan_count() const { return nan_count_; }
+  int64_t num_values() const { return num_values_; }
+
+ private:
+  static constexpr int kLanes = 32 / sizeof(T);
+  T min_[kLanes];
+  T max_[kLanes];
+  int64_t nan_count_ = 0;
+  int64_t num_values_ = 0;
+};
+
+// Same result as FloatingValueSummary<T, IEEE_754_TOTAL_ORDER>, for FLOAT and
+// DOUBLE, mostly in loops the compiler can vectorize. On non-NaN values total
+// order is numeric order, except that -0.0 sorts before +0.0. So the bounds are
+// the numeric bounds of the non-NaN values, unless a bound is a zero (its sign
+// then comes from the zeros present) or every value is NaN (the bounds are then
+// the smallest and largest NaN by total order).
+//
+// `visit_runs(visit_run)` must call `visit_run(const T* values, int64_t length)`
+// for each run of non-null values; the rare passes call it again.
+template <typename T, typename VisitRuns>
+  requires(std::same_as<T, float> || std::same_as<T, double>)
+std::optional<std::pair<T, T>> TotalOrderBounds(VisitRuns&& visit_runs,
+                                                int64_t* nan_count) {
+  NumericBounds<T> numeric;
+  visit_runs([&](const T* values, int64_t length) { numeric.Add(values, length); });
+  *nan_count = numeric.nan_count();
+  if (numeric.num_values() == 0) {
+    return std::nullopt;
+  }
+
+  using Int = std::conditional_t<sizeof(T) == 4, int32_t, int64_t>;
+  if (numeric.nan_count() == numeric.num_values()) {
+    // All NaN: keep the smallest and largest NaN by total order.
+    std::optional<std::pair<T, T>> bounds;
+    Int min_key = 0;
+    Int max_key = 0;
+    visit_runs([&](const T* values, int64_t length) {
+      for (int64_t i = 0; i < length; ++i) {
+        const T value = SafeLoad(values + i);
+        const Int key = internal::TotalOrderKey<Int>(value);
+        if (!bounds) {
+          bounds.emplace(value, value);
+          min_key = max_key = key;
+        } else if (key < min_key) {
+          bounds->first = value;
+          min_key = key;
+        } else if (key > max_key) {
+          bounds->second = value;
+          max_key = key;
+        }
+      }
+    });
+    return bounds;
+  }
+
+  T min = numeric.min();
+  T max = numeric.max();
+  if (min == 0 || max == 0) {
+    // A zero bound has the sign of the zeros present: -0.0 for the min if any,
+    // +0.0 for the max if any.
+    constexpr Int kNegativeZero = std::numeric_limits<Int>::min();
+    bool has_negative_zero = false;
+    bool has_positive_zero = false;
+    visit_runs([&](const T* values, int64_t length) {
+      for (int64_t i = 0; i < length; ++i) {
+        const Int bits = SafeCopy<Int>(SafeLoad(values + i));
+        has_negative_zero |= bits == kNegativeZero;
+        has_positive_zero |= bits == 0;
+      }
+    });
+    if (min == 0) {
+      min = has_negative_zero ? T{-0.0} : T{0.0};
+    }
+    if (max == 0) {
+      max = has_positive_zero ? T{0.0} : T{-0.0};
+    }
+  }
+  return std::make_pair(min, max);
+}
+
 template <typename DType>
 class TypedStatisticsImpl : public TypedStatistics<DType> {
  public:
@@ -1171,6 +1293,27 @@ class TypedStatisticsImpl : public TypedStatistics<DType> {
     if constexpr (IsOneOf<DType, FloatType, DoubleType, FLBAType>::value) {
       if (std::same_as<DType, FLBAType> && logical_type_ != LogicalType::Type::FLOAT16) {
         return false;
+      }
+      if constexpr (!std::same_as<DType, FLBAType>) {
+        if (descr_->column_order().get_order() == ColumnOrder::IEEE_754_TOTAL_ORDER) {
+          int64_t nan_count = 0;
+          auto bounds = TotalOrderBounds<T>(
+              [&](auto&& visit_run) {
+                ::arrow::internal::VisitSetBitRunsVoid(
+                    valid_bits, valid_bits_offset, length,
+                    [&](int64_t position, int64_t run_length) {
+                      visit_run(values + position, run_length);
+                    });
+              },
+              &nan_count);
+          if (statistics_.nan_count.has_value()) {
+            *statistics_.nan_count += nan_count;
+          }
+          if (bounds.has_value()) {
+            SetMinMaxPair(*bounds);
+          }
+          return true;
+        }
       }
       UpdateFloatingBounds(
           [&](auto&& visit) {

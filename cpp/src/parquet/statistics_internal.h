@@ -27,16 +27,21 @@
 
 namespace parquet::internal {
 
+/// \brief Map the bits of an IEEE 754 value to a signed integer whose order is
+/// the IEEE 754 total order of the values.
 template <typename Int, typename T>
-inline std::strong_ordering TotalOrderCompareBits(T lhs, T rhs) {
+inline Int TotalOrderKey(T value) {
   // https://parquet.apache.org/blog/2026/05/29/taming-floating-point-statistics-in-apache-parquet-ieee-754-total-order-and-nan-counts/
-  auto lhs_bits = ::arrow::util::SafeCopy<Int>(lhs);
-  auto rhs_bits = ::arrow::util::SafeCopy<Int>(rhs);
+  auto bits = ::arrow::util::SafeCopy<Int>(value);
   using UInt = std::make_unsigned_t<Int>;
   constexpr int sign_shift = sizeof(Int) * 8 - 1;
-  lhs_bits ^= static_cast<Int>(static_cast<UInt>(lhs_bits >> sign_shift) >> 1);
-  rhs_bits ^= static_cast<Int>(static_cast<UInt>(rhs_bits >> sign_shift) >> 1);
-  return lhs_bits <=> rhs_bits;
+  bits ^= static_cast<Int>(static_cast<UInt>(bits >> sign_shift) >> 1);
+  return bits;
+}
+
+template <typename Int, typename T>
+inline std::strong_ordering TotalOrderCompareBits(T lhs, T rhs) {
+  return TotalOrderKey<Int>(lhs) <=> TotalOrderKey<Int>(rhs);
 }
 
 // TODO: Use std::strong_order once all supported standard libraries implement its

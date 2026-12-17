@@ -23,11 +23,18 @@
 #include <cmath>
 #include <concepts>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <functional>
+#include <iomanip>
 #include <limits>
 #include <memory>
+#include <optional>
+#include <random>
 #include <span>
+#include <sstream>
+#include <string>
 #include <type_traits>
 #include <vector>
 
@@ -49,6 +56,7 @@
 #include "parquet/column_writer.h"
 #include "parquet/file_reader.h"
 #include "parquet/file_writer.h"
+#include "parquet/page_index.h"
 #include "parquet/platform.h"
 #include "parquet/schema.h"
 #include "parquet/statistics.h"
@@ -1966,6 +1974,556 @@ TEST(TestFloatStatistics, TotalOrderFloat16) {
   stats->Update(all_nan, 0);
   ASSERT_EQ(0xfe01, Float16::FromLittleEndian(stats->min().ptr).bits());
   ASSERT_EQ(0x7e01, Float16::FromLittleEndian(stats->max().ptr).bits());
+}
+
+// ----------------------------------------------------------------------
+// Update() and UpdateSpaced() compute IEEE 754 total-order statistics for FLOAT
+// and DOUBLE with a separate fast path. Update(const ::arrow::Array&) still uses
+// the per-value FloatingValueSummary, so it serves as the reference.
+
+template <typename T>
+using FloatBitsType = std::conditional_t<sizeof(T) == 4, uint32_t, uint64_t>;
+
+template <typename T>
+std::string DescribeFloat(T value) {
+  std::ostringstream ss;
+  ss << std::setprecision(std::numeric_limits<T>::max_digits10) << value << " (0x"
+     << std::hex << std::setw(sizeof(T) * 2) << std::setfill('0')
+     << SafeCopy<FloatBitsType<T>>(value) << ")";
+  return ss.str();
+}
+
+template <typename DType>
+const char* FloatTypeName() {
+  return std::is_same_v<DType, FloatType> ? "FLOAT" : "DOUBLE";
+}
+
+template <typename DType>
+std::shared_ptr<ColumnDescriptor> MakeTotalOrderDescriptor(Repetition::type repetition) {
+  auto node = PrimitiveNode::Make("f", repetition, DType::type_num);
+  std::static_pointer_cast<PrimitiveNode>(node)->SetColumnOrder(
+      ColumnOrder::ieee_754_total_order_);
+  const int16_t max_def_level = repetition == Repetition::OPTIONAL ? 1 : 0;
+  return std::make_shared<ColumnDescriptor>(node, max_def_level, 0);
+}
+
+// Return a description of every difference, or an empty string.
+template <typename DType>
+std::string CompareFloatStatistics(const TypedStatistics<DType>& expected,
+                                   const TypedStatistics<DType>& actual) {
+  using T = typename DType::c_type;
+  std::ostringstream ss;
+  auto bound = [](const TypedStatistics<DType>& stats, bool min) -> std::string {
+    if (!stats.HasMinMax()) return "unset";
+    return DescribeFloat<T>(min ? stats.min() : stats.max());
+  };
+  auto count = [](std::optional<int64_t> value) {
+    return value.has_value() ? std::to_string(*value) : std::string("unset");
+  };
+  auto check = [&](const char* field, const std::string& e, const std::string& a) {
+    if (e != a) ss << "  " << field << ": expected " << e << ", actual " << a << "\n";
+  };
+  check("min", bound(expected, true), bound(actual, true));
+  check("max", bound(expected, false), bound(actual, false));
+  check("nan_count", count(expected.nan_count()), count(actual.nan_count()));
+  check("null_count", std::to_string(expected.null_count()),
+        std::to_string(actual.null_count()));
+  check("num_values", std::to_string(expected.num_values()),
+        std::to_string(actual.num_values()));
+  return ss.str();
+}
+
+template <typename T>
+std::vector<T> FloatEdgeValues() {
+  using Limits = std::numeric_limits<T>;
+  using UInt = FloatBitsType<T>;
+  constexpr int kMantissaBits = Limits::digits - 1;
+  const UInt sign = UInt{1} << (sizeof(T) * 8 - 1);
+  const UInt quiet = (~UInt{0} >> 1) & ~((UInt{1} << (kMantissaBits - 1)) - 1);
+  const UInt exponent = quiet & ~(UInt{1} << (kMantissaBits - 1));
+  // +NaN and -NaN with two payloads each, then +-inf, +-largest finite, +-1,
+  // +-smallest subnormal, -0.0 and +0.0.
+  return {SafeCopy<T>(quiet | 1),
+          SafeCopy<T>(quiet | 2),
+          SafeCopy<T>(sign | quiet | 1),
+          SafeCopy<T>(sign | exponent | 1),
+          Limits::infinity(),
+          -Limits::infinity(),
+          Limits::max(),
+          Limits::lowest(),
+          T{1},
+          T{-1},
+          Limits::denorm_min(),
+          -Limits::denorm_min(),
+          T{-0.0},
+          T{0.0}};
+}
+
+template <typename DType>
+void CheckTotalOrderSequences() {
+  using T = typename DType::c_type;
+  using ArrayType = typename ::arrow::CTypeTraits<T>::ArrayType;
+  constexpr int kMaxLength = 4;
+  const std::vector<T> edge_values = FloatEdgeValues<T>();
+  ASSERT_EQ(14u, edge_values.size());
+  auto descr = MakeTotalOrderDescriptor<DType>(Repetition::REQUIRED);
+  auto fast = MakeStatistics<DType>(descr.get());
+  auto reference = MakeStatistics<DType>(descr.get());
+
+  std::array<T, kMaxLength> values{};
+  auto buffer = ::arrow::Buffer::Wrap(values.data(), values.size());
+  int64_t num_sequences = 0;
+  for (int length = 1; length <= kMaxLength; ++length) {
+    ArrayType array(length, buffer);
+    int64_t num_codes = 1;
+    for (int i = 0; i < length; ++i) num_codes *= edge_values.size();
+    for (int64_t code = 0; code < num_codes; ++code, ++num_sequences) {
+      for (int64_t i = 0, rest = code; i < length; ++i, rest /= edge_values.size()) {
+        values[i] = edge_values[rest % edge_values.size()];
+      }
+      fast->Reset();
+      fast->Update(values.data(), length, /*null_count=*/0);
+      reference->Reset();
+      reference->Update(array);
+      auto diff = CompareFloatStatistics(*reference, *fast);
+      if (!diff.empty()) {
+        std::ostringstream ss;
+        ss << FloatTypeName<DType>() << " values:";
+        for (int i = 0; i < length; ++i) ss << " " << DescribeFloat(values[i]);
+        FAIL() << ss.str() << "\n" << diff;
+      }
+    }
+  }
+  ASSERT_EQ(14 + 14 * 14 + 14 * 14 * 14 + 14 * 14 * 14 * 14, num_sequences);
+}
+
+TEST(TestFloatStatistics, TotalOrderMatchesReferenceOnEdgeSequences) {
+  // Every sequence of 1 to 4 values drawn from 14 edge values: 41,370 per type.
+  CheckTotalOrderSequences<FloatType>();
+  CheckTotalOrderSequences<DoubleType>();
+}
+
+// One Update() or UpdateSpaced() call of the fuzz test.
+template <typename T>
+struct FloatFuzzCall {
+  std::vector<T> values;  // Null slots hold arbitrary values.
+  std::vector<bool> is_null;
+  bool spaced = false;  // UpdateSpaced() and WriteBatchSpaced(); always if nulls.
+  int64_t valid_bits_offset = 0;
+};
+
+// The input of one fuzz iteration: one column chunk split into calls.
+template <typename T>
+struct FloatFuzzCase {
+  std::vector<FloatFuzzCall<T>> calls;
+  int64_t data_pagesize = 1 << 20;
+  int64_t write_batch_size = 1024;
+};
+
+template <typename T>
+std::string DescribeFuzzCase(const FloatFuzzCase<T>& fuzz_case) {
+  std::ostringstream ss;
+  ss << "  writer: data_pagesize=" << fuzz_case.data_pagesize
+     << " write_batch_size=" << fuzz_case.write_batch_size << "\n";
+  for (size_t c = 0; c < fuzz_case.calls.size(); ++c) {
+    const auto& call = fuzz_case.calls[c];
+    ss << "  call " << c << ": "
+       << (call.spaced ? "UpdateSpaced(valid_bits_offset=" +
+                             std::to_string(call.valid_bits_offset) + ")"
+                       : std::string("Update()"))
+       << ", " << call.values.size() << " values:";
+    for (size_t i = 0; i < call.values.size(); ++i) {
+      ss << (i % 4 == 0 ? "\n    " : "  ");
+      if (call.is_null[i]) {
+        ss << "null (slot holds " << DescribeFloat(call.values[i]) << "),";
+      } else {
+        ss << DescribeFloat(call.values[i]) << ",";
+      }
+    }
+    ss << "\n";
+  }
+  return ss.str();
+}
+
+template <typename T>
+std::vector<uint8_t> MakeValidBits(const FloatFuzzCall<T>& call) {
+  // Bits before the offset are set so that an ignored offset shows up.
+  const int64_t num_bits = call.valid_bits_offset + call.values.size();
+  std::vector<uint8_t> bits(bit_util::BytesForBits(num_bits) + 1, 0xff);
+  for (size_t i = 0; i < call.values.size(); ++i) {
+    bit_util::SetBitTo(bits.data(), call.valid_bits_offset + i, !call.is_null[i]);
+  }
+  return bits;
+}
+
+template <typename T>
+std::shared_ptr<::arrow::Array> MakeFuzzArray(const FloatFuzzCase<T>& fuzz_case) {
+  using ArrayType = typename ::arrow::CTypeTraits<T>::ArrayType;
+  std::vector<T> values;
+  std::vector<uint8_t> valid(1, 0);
+  int64_t null_count = 0;
+  for (const auto& call : fuzz_case.calls) {
+    for (size_t i = 0; i < call.values.size(); ++i) {
+      if (values.size() % 8 == 0) valid.resize(values.size() / 8 + 1, 0);
+      bit_util::SetBitTo(valid.data(), values.size(), !call.is_null[i]);
+      null_count += call.is_null[i];
+      values.push_back(call.values[i]);
+    }
+  }
+  const auto length = static_cast<int64_t>(values.size());
+  return std::make_shared<ArrayType>(length, ::arrow::Buffer::FromVector(values),
+                                     ::arrow::Buffer::FromVector(valid), null_count);
+}
+
+// Run the fast path and the reference on one case. Return a description of
+// every difference, or an empty string.
+template <typename DType>
+std::string CheckFloatFuzzCase(const FloatFuzzCase<typename DType::c_type>& fuzz_case) {
+  using T = typename DType::c_type;
+  auto descr = MakeTotalOrderDescriptor<DType>(Repetition::OPTIONAL);
+  auto array = MakeFuzzArray(fuzz_case);
+  auto reference = MakeStatistics<DType>(descr.get());
+  reference->Update(*array);
+
+  // Statistics.
+  auto fast = MakeStatistics<DType>(descr.get());
+  for (const auto& call : fuzz_case.calls) {
+    const auto num_slots = static_cast<int64_t>(call.values.size());
+    const auto null_count = std::count(call.is_null.begin(), call.is_null.end(), true);
+    if (call.spaced) {
+      auto valid_bits = MakeValidBits(call);
+      fast->UpdateSpaced(call.values.data(), valid_bits.data(), call.valid_bits_offset,
+                         num_slots, num_slots - null_count, null_count);
+    } else {
+      fast->Update(call.values.data(), num_slots, /*null_count=*/0);
+    }
+  }
+  std::string diff = CompareFloatStatistics(*reference, *fast);
+  if (!diff.empty()) return "statistics:\n" + diff;
+
+  // Column writer: chunk statistics and page index.
+  auto sink = CreateOutputStream();
+  auto schema = std::static_pointer_cast<GroupNode>(
+      GroupNode::Make("schema", Repetition::REQUIRED, {descr->schema_node()}));
+  auto properties = WriterProperties::Builder()
+                        .disable_dictionary()
+                        ->data_pagesize(fuzz_case.data_pagesize)
+                        ->write_batch_size(fuzz_case.write_batch_size)
+                        ->enable_write_page_index()
+                        ->build();
+  auto file_writer = ParquetFileWriter::Open(sink, schema, properties);
+  auto column_writer = static_cast<TypedColumnWriter<DType>*>(
+      file_writer->AppendRowGroup()->NextColumn());
+  for (const auto& call : fuzz_case.calls) {
+    const auto num_slots = static_cast<int64_t>(call.values.size());
+    std::vector<int16_t> def_levels(num_slots);
+    for (int64_t i = 0; i < num_slots; ++i) def_levels[i] = call.is_null[i] ? 0 : 1;
+    if (call.spaced) {
+      auto valid_bits = MakeValidBits(call);
+      column_writer->WriteBatchSpaced(num_slots, def_levels.data(), nullptr,
+                                      valid_bits.data(), call.valid_bits_offset,
+                                      call.values.data());
+    } else {
+      column_writer->WriteBatch(num_slots, def_levels.data(), nullptr,
+                                call.values.data());
+    }
+  }
+  file_writer->Close();
+  auto buffer = sink->Finish().ValueOrDie();
+  auto file_reader =
+      ParquetFileReader::Open(std::make_shared<::arrow::io::BufferReader>(buffer));
+  auto metadata = file_reader->metadata();
+  if (metadata->schema()->Column(0)->column_order().get_order() !=
+      ColumnOrder::IEEE_754_TOTAL_ORDER) {
+    return "file: column order is not IEEE_754_TOTAL_ORDER\n";
+  }
+  auto chunk = metadata->RowGroup(0)->ColumnChunk(0);
+  if (chunk->is_stats_set()) {
+    auto chunk_stats = std::static_pointer_cast<TypedStatistics<DType>>(
+        chunk->statistics());
+    // Read statistics do not carry num_values.
+    auto expected = MakeStatistics<DType>(descr.get());
+    expected->Merge(*reference);
+    expected->IncrementNumValues(chunk_stats->num_values() - expected->num_values());
+    diff = CompareFloatStatistics(*expected, *chunk_stats);
+    if (!diff.empty()) return "chunk statistics in the file:\n" + diff;
+  } else if (array->length() > 0) {
+    return "chunk statistics in the file: not set\n";
+  }
+
+  auto row_group_index = file_reader->GetPageIndexReader()->RowGroup(0);
+  if (row_group_index == nullptr) {
+    return array->length() > 0 ? "page index: missing\n" : "";
+  }
+  auto column_index = row_group_index->GetColumnIndex(0);
+  auto offset_index = row_group_index->GetOffsetIndex(0);
+  const auto& pages = offset_index->page_locations();
+  auto nan_counts = column_index->nan_counts();
+  if (!nan_counts.has_value() || nan_counts->size() != pages.size()) {
+    return "page index: nan_counts missing or of the wrong size\n";
+  }
+  std::ostringstream ss;
+  for (size_t p = 0; p < pages.size(); ++p) {
+    const int64_t first_row = pages[p].first_row_index;
+    const int64_t end_row =
+        p + 1 < pages.size() ? pages[p + 1].first_row_index : array->length();
+    auto page_reference = MakeStatistics<DType>(descr.get());
+    page_reference->Update(*array->Slice(first_row, end_row - first_row));
+    const std::string page = "  page " + std::to_string(p) + " (rows " +
+                             std::to_string(first_row) + " to " +
+                             std::to_string(end_row - 1) + ")";
+    if ((*nan_counts)[p] != page_reference->nan_count()) {
+      ss << page << " nan_count: expected " << *page_reference->nan_count() << ", actual "
+         << (*nan_counts)[p] << "\n";
+    }
+    if (column_index->null_counts()[p] != page_reference->null_count()) {
+      ss << page << " null_count: expected " << page_reference->null_count()
+         << ", actual " << column_index->null_counts()[p] << "\n";
+    }
+    if (page_reference->HasMinMax() &&
+        (column_index->null_pages()[p] ||
+         column_index->encoded_min_values()[p] != page_reference->EncodeMin() ||
+         column_index->encoded_max_values()[p] != page_reference->EncodeMax())) {
+      auto decode = [&](const std::string& encoded) {
+        if (column_index->null_pages()[p] || encoded.size() != sizeof(T)) {
+          return std::string("unset");
+        }
+        T value;
+        std::memcpy(&value, encoded.data(), sizeof(T));
+        return DescribeFloat(value);
+      };
+      ss << page << " min/max: expected "
+         << DescribeFloat(page_reference->min()) << " / "
+         << DescribeFloat(page_reference->max()) << ", actual "
+         << decode(column_index->encoded_min_values()[p]) << " / "
+         << decode(column_index->encoded_max_values()[p]) << "\n";
+    }
+  }
+  diff = ss.str();
+  return diff.empty() ? diff : "page index:\n" + diff;
+}
+
+// Drop calls and values while the case still fails.
+template <typename DType>
+FloatFuzzCase<typename DType::c_type> ShrinkFloatFuzzCase(
+    FloatFuzzCase<typename DType::c_type> fuzz_case) {
+  using Case = FloatFuzzCase<typename DType::c_type>;
+  auto fails = [](const Case& candidate) {
+    return !CheckFloatFuzzCase<DType>(candidate).empty();
+  };
+  bool progress = true;
+  while (progress) {
+    progress = false;
+    auto try_candidate = [&](const Case& candidate) {
+      if (!fails(candidate)) return false;
+      fuzz_case = candidate;
+      progress = true;
+      return true;
+    };
+    // Drop a call, or merge it into the previous one.
+    for (size_t c = 0; c < fuzz_case.calls.size(); ++c) {
+      Case candidate = fuzz_case;
+      candidate.calls.erase(candidate.calls.begin() + c);
+      if (try_candidate(candidate)) break;
+      if (c == 0) continue;
+      candidate = fuzz_case;
+      auto& previous = candidate.calls[c - 1];
+      const auto& call = candidate.calls[c];
+      previous.values.insert(previous.values.end(), call.values.begin(),
+                             call.values.end());
+      previous.is_null.insert(previous.is_null.end(), call.is_null.begin(),
+                              call.is_null.end());
+      previous.spaced = previous.spaced || call.spaced;
+      candidate.calls.erase(candidate.calls.begin() + c);
+      if (try_candidate(candidate)) break;
+    }
+    // Drop ranges of values, halving the range size down to one value.
+    for (size_t c = 0; c < fuzz_case.calls.size(); ++c) {
+      for (size_t size = fuzz_case.calls[c].values.size(); size > 0; size /= 2) {
+        for (size_t begin = 0; begin + size <= fuzz_case.calls[c].values.size();) {
+          Case candidate = fuzz_case;
+          auto& call = candidate.calls[c];
+          call.values.erase(call.values.begin() + begin,
+                            call.values.begin() + begin + size);
+          call.is_null.erase(call.is_null.begin() + begin,
+                             call.is_null.begin() + begin + size);
+          if (!try_candidate(candidate)) begin += size;
+        }
+      }
+    }
+    // Simplify the calls and the writer settings.
+    for (size_t c = 0; c < fuzz_case.calls.size(); ++c) {
+      const auto& call = fuzz_case.calls[c];
+      if (call.valid_bits_offset != 0) {
+        Case candidate = fuzz_case;
+        candidate.calls[c].valid_bits_offset = 0;
+        try_candidate(candidate);
+      }
+      if (fuzz_case.calls[c].spaced &&
+          std::none_of(call.is_null.begin(), call.is_null.end(), std::identity{})) {
+        Case candidate = fuzz_case;
+        candidate.calls[c].spaced = false;
+        try_candidate(candidate);
+      }
+    }
+    if (fuzz_case.data_pagesize != (1 << 20) || fuzz_case.write_batch_size != 1024) {
+      Case candidate = fuzz_case;
+      candidate.data_pagesize = 1 << 20;
+      candidate.write_batch_size = 1024;
+      try_candidate(candidate);
+    }
+  }
+  return fuzz_case;
+}
+
+template <typename T>
+class FloatFuzzGenerator {
+ public:
+  explicit FloatFuzzGenerator(uint64_t seed) : rng_(seed) {
+    using Limits = std::numeric_limits<T>;
+    edge_values_ = FloatEdgeValues<T>();
+    // Values next to the edges.
+    for (T value : {T{0}, T{1}, T{-1}, Limits::max(), Limits::lowest(), Limits::min(),
+                    -Limits::min(), Limits::denorm_min(), -Limits::denorm_min()}) {
+      edge_values_.push_back(std::nextafter(value, Limits::infinity()));
+      edge_values_.push_back(std::nextafter(value, -Limits::infinity()));
+    }
+  }
+
+  FloatFuzzCase<T> Next() {
+    FloatFuzzCase<T> fuzz_case;
+    fuzz_case.data_pagesize = Pick<int64_t>({64, 1024, 8192, 1 << 20});
+    fuzz_case.write_batch_size = Pick<int64_t>({7, 64, 1024, 4096});
+    const int num_calls = static_cast<int>(Uniform(1, 6));
+    for (int c = 0; c < num_calls; ++c) {
+      fuzz_case.calls.push_back(NextCall());
+    }
+    return fuzz_case;
+  }
+
+ private:
+  FloatFuzzCall<T> NextCall() {
+    FloatFuzzCall<T> call;
+    // Lengths around the lane width, run boundaries and the write batch size.
+    const int64_t length =
+        Coin(0.7) ? Pick<int64_t>({0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63,
+                                   64, 65, 1023, 1024, 1025, 2047, 2048, 2049, 4097})
+                  : Uniform(0, 2100);
+    enum { kMixed, kAllNaN, kZeros, kNoNaN, kRepeated } value_mode =
+        Pick({kMixed, kMixed, kMixed, kAllNaN, kZeros, kNoNaN, kRepeated});
+    const T repeated = NextValue();
+    const double null_probability = Pick({0.0, 0.0, 0.0, 0.1, 0.5, 0.9, 1.0});
+    const bool null_runs = Coin(0.3);
+    bool is_null = false;
+    for (int64_t i = 0; i < length; ++i) {
+      T value = NextValue();
+      switch (value_mode) {
+        case kAllNaN:
+          value = NextNaN();
+          break;
+        case kZeros:
+          value = Coin(0.5) ? T{-0.0} : T{0.0};
+          break;
+        case kNoNaN:
+          while (std::isnan(value)) value = NextValue();
+          break;
+        case kRepeated:
+          value = repeated;
+          break;
+        default:
+          break;
+      }
+      // With null runs, the null state flips rarely.
+      if (!null_runs || Coin(0.05)) is_null = Coin(null_probability);
+      call.values.push_back(value);
+      call.is_null.push_back(is_null);
+    }
+    const bool has_nulls =
+        std::any_of(call.is_null.begin(), call.is_null.end(), std::identity{});
+    call.spaced = has_nulls || Coin(0.5);
+    call.valid_bits_offset = call.spaced ? Uniform(0, 17) : 0;
+    return call;
+  }
+
+  T NextValue() {
+    using UInt = FloatBitsType<T>;
+    switch (Uniform(0, 9)) {
+      case 0:
+      case 1:
+      case 2:
+      case 3:
+        return Pick(std::span<const T>(edge_values_));
+      case 4:
+        return NextNaN();
+      case 5:
+        return SafeCopy<T>(static_cast<UInt>(rng_()));  // Any bit pattern.
+      case 6:
+        return static_cast<T>(std::uniform_real_distribution<double>(-1, 1)(rng_));
+      default:
+        return static_cast<T>(std::uniform_real_distribution<double>(-1e6, 1e6)(rng_));
+    }
+  }
+
+  T NextNaN() {
+    using UInt = FloatBitsType<T>;
+    constexpr int kMantissaBits = std::numeric_limits<T>::digits - 1;
+    const UInt exponent = (~UInt{0} >> 1) & ~((UInt{1} << kMantissaBits) - 1);
+    const UInt sign = Coin(0.5) ? UInt{1} << (sizeof(T) * 8 - 1) : 0;
+    UInt payload = static_cast<UInt>(rng_()) & ((UInt{1} << kMantissaBits) - 1);
+    if (Coin(0.5)) payload &= 3;
+    if (payload == 0) payload = 1;
+    return SafeCopy<T>(sign | exponent | payload);
+  }
+
+  bool Coin(double probability) {
+    return std::uniform_real_distribution<double>(0, 1)(rng_) < probability;
+  }
+  int64_t Uniform(int64_t low, int64_t high) {
+    return std::uniform_int_distribution<int64_t>(low, high)(rng_);
+  }
+  template <typename V>
+  V Pick(std::span<const V> values) {
+    return values[Uniform(0, static_cast<int64_t>(values.size()) - 1)];
+  }
+  template <typename V>
+  V Pick(std::initializer_list<V> values) {
+    return Pick(std::span<const V>(values.begin(), values.size()));
+  }
+
+  std::mt19937_64 rng_;
+  std::vector<T> edge_values_;
+};
+
+uint64_t FuzzEnvOr(const char* name, uint64_t default_value) {
+  const char* value = std::getenv(name);
+  return value == nullptr ? default_value : std::stoull(value);
+}
+
+template <typename DType>
+void FuzzTotalOrderStatistics() {
+  using T = typename DType::c_type;
+  // Set these variables for long local runs.
+  const uint64_t seed = FuzzEnvOr("PARQUET_FLOAT_STATS_FUZZ_SEED", 20261217);
+  const uint64_t iterations = FuzzEnvOr("PARQUET_FLOAT_STATS_FUZZ_ITERATIONS", 1500);
+  for (uint64_t iteration = 0; iteration < iterations; ++iteration) {
+    // Each iteration has its own generator, so it can be reproduced alone.
+    std::seed_seq seed_seq{seed, iteration, uint64_t{sizeof(T)}};
+    std::mt19937_64 seed_rng(seed_seq);
+    FloatFuzzGenerator<T> generator(seed_rng());
+    const auto fuzz_case = generator.Next();
+    const std::string diff = CheckFloatFuzzCase<DType>(fuzz_case);
+    if (diff.empty()) continue;
+    const auto minimal = ShrinkFloatFuzzCase<DType>(fuzz_case);
+    FAIL() << FloatTypeName<DType>() << " fast path differs from the reference, seed="
+           << seed << " iteration=" << iteration << "\n"
+           << DescribeFuzzCase(fuzz_case) << diff << "minimal failing case:\n"
+           << DescribeFuzzCase(minimal) << CheckFloatFuzzCase<DType>(minimal);
+  }
+}
+
+TEST(TestFloatStatistics, TotalOrderFuzz) {
+  FuzzTotalOrderStatistics<FloatType>();
+  FuzzTotalOrderStatistics<DoubleType>();
 }
 
 // ARROW-7376
