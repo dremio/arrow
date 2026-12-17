@@ -419,6 +419,45 @@ TEST(Comparison, FloatingPointTotalOrder) {
       SafeCopy<double, uint64_t>);
 }
 
+TEST(Comparison, TotalOrderKeyFollowsSpecOrder) {
+  // The bit patterns are written out in IEEE 754 total order, as the
+  // specification defines it, independently of TotalOrderKey: -NaN with the larger
+  // payload first, the zeros by sign, +NaN with the larger payload last.
+  auto check = [](const auto& ordered_bits, auto key_of) {
+    for (size_t i = 0; i < ordered_bits.size(); ++i) {
+      for (size_t j = 0; j < ordered_bits.size(); ++j) {
+        const auto key_i = key_of(ordered_bits[i]);
+        const auto key_j = key_of(ordered_bits[j]);
+        EXPECT_EQ(i < j, key_i < key_j) << std::hex << "bit patterns "
+                                        << ordered_bits[i] << " and " << ordered_bits[j];
+        EXPECT_EQ(ordered_bits[i] == ordered_bits[j], key_i == key_j)
+            << std::hex << "bit patterns " << ordered_bits[i] << " and "
+            << ordered_bits[j];
+      }
+    }
+  };
+  // FLOAT: -qNaN(2), -qNaN(1), -inf, -max, -1, -min subnormal, -0, +0,
+  //        +min subnormal, +1, +max, +inf, +qNaN(1), +qNaN(2).
+  check(std::array<uint32_t, 14>{0xffc00002, 0xffc00001, 0xff800000, 0xff7fffff,
+                                 0xbf800000, 0x80000001, 0x80000000, 0x00000000,
+                                 0x00000001, 0x3f800000, 0x7f7fffff, 0x7f800000,
+                                 0x7fc00001, 0x7fc00002},
+        [](uint32_t bits) {
+          return internal::TotalOrderKey<int32_t>(SafeCopy<float>(bits));
+        });
+  // DOUBLE, in the same order.
+  check(std::array<uint64_t, 14>{0xfff8000000000002, 0xfff8000000000001,
+                                 0xfff0000000000000, 0xffefffffffffffff,
+                                 0xbff0000000000000, 0x8000000000000001,
+                                 0x8000000000000000, 0x0000000000000000,
+                                 0x0000000000000001, 0x3ff0000000000000,
+                                 0x7fefffffffffffff, 0x7ff0000000000000,
+                                 0x7ff8000000000001, 0x7ff8000000000002},
+        [](uint64_t bits) {
+          return internal::TotalOrderKey<int64_t>(SafeCopy<double>(bits));
+        });
+}
+
 // ----------------------------------------------------------------------
 
 template <typename TestType>
@@ -2109,48 +2148,87 @@ std::vector<T> FloatEdgeValues() {
           T{0.0}};
 }
 
+// Whether two FLOAT or DOUBLE statistics are equal, bounds compared bit for bit.
 template <typename DType>
-void CheckTotalOrderSequences() {
+bool SameFloatStatistics(const TypedStatistics<DType>& left,
+                         const TypedStatistics<DType>& right) {
+  using UInt = FloatBitsType<typename DType::c_type>;
+  if (left.HasMinMax() != right.HasMinMax() || left.nan_count() != right.nan_count() ||
+      left.null_count() != right.null_count() ||
+      left.num_values() != right.num_values()) {
+    return false;
+  }
+  return !left.HasMinMax() ||
+         (SafeCopy<UInt>(left.min()) == SafeCopy<UInt>(right.min()) &&
+          SafeCopy<UInt>(left.max()) == SafeCopy<UInt>(right.max()));
+}
+
+// Compare the fast path with the reference on every sequence of 1 to
+// `max_length` values drawn from `alphabet`.
+template <typename DType, int max_length>
+void CheckTotalOrderSequences(const std::vector<typename DType::c_type>& alphabet) {
   using T = typename DType::c_type;
   using ArrayType = typename ::arrow::CTypeTraits<T>::ArrayType;
-  constexpr int kMaxLength = 4;
-  const std::vector<T> edge_values = FloatEdgeValues<T>();
-  ASSERT_EQ(14u, edge_values.size());
   auto descr = MakeTotalOrderDescriptor<DType>(Repetition::REQUIRED);
   auto fast = MakeStatistics<DType>(descr.get());
   auto reference = MakeStatistics<DType>(descr.get());
 
-  std::array<T, kMaxLength> values{};
+  std::array<T, max_length> values{};
   auto buffer = ::arrow::Buffer::Wrap(values.data(), values.size());
   int64_t num_sequences = 0;
-  for (int length = 1; length <= kMaxLength; ++length) {
+  int64_t expected_sequences = 0;
+  for (int length = 1; length <= max_length; ++length) {
     ArrayType array(length, buffer);
     int64_t num_codes = 1;
-    for (int i = 0; i < length; ++i) num_codes *= edge_values.size();
+    for (int i = 0; i < length; ++i) num_codes *= alphabet.size();
+    expected_sequences += num_codes;
     for (int64_t code = 0; code < num_codes; ++code, ++num_sequences) {
-      for (int64_t i = 0, rest = code; i < length; ++i, rest /= edge_values.size()) {
-        values[i] = edge_values[rest % edge_values.size()];
+      for (int64_t i = 0, rest = code; i < length; ++i, rest /= alphabet.size()) {
+        values[i] = alphabet[rest % alphabet.size()];
       }
       fast->Reset();
       fast->Update(values.data(), length, /*null_count=*/0);
       reference->Reset();
       reference->Update(array);
-      auto diff = CompareFloatStatistics(*reference, *fast);
-      if (!diff.empty()) {
+      if (!SameFloatStatistics(*reference, *fast)) {
         std::ostringstream ss;
         ss << FloatTypeName<DType>() << " values:";
         for (int i = 0; i < length; ++i) ss << " " << DescribeFloat(values[i]);
-        FAIL() << ss.str() << "\n" << diff;
+        FAIL() << ss.str() << "\n" << CompareFloatStatistics(*reference, *fast);
       }
     }
   }
-  ASSERT_EQ(14 + 14 * 14 + 14 * 14 * 14 + 14 * 14 * 14 * 14, num_sequences);
+  ASSERT_EQ(expected_sequences, num_sequences);
 }
 
 TEST(TestFloatStatistics, TotalOrderMatchesReferenceOnEdgeSequences) {
   // Every sequence of 1 to 4 values drawn from 14 edge values: 41,370 per type.
-  CheckTotalOrderSequences<FloatType>();
-  CheckTotalOrderSequences<DoubleType>();
+  CheckTotalOrderSequences<FloatType, 4>(FloatEdgeValues<float>());
+  CheckTotalOrderSequences<DoubleType, 4>(FloatEdgeValues<double>());
+}
+
+template <typename T>
+void CheckTotalOrderLongSequences() {
+  using UInt = FloatBitsType<T>;
+  constexpr int kMantissaBits = std::numeric_limits<T>::digits - 1;
+  const UInt sign = UInt{1} << (sizeof(T) * 8 - 1);
+  const UInt quiet_nan = (~UInt{0} >> 1) & ~((UInt{1} << (kMantissaBits - 1)) - 1);
+  // Up to 9 values, so that FLOAT (8 lanes) and DOUBLE (4 lanes) run the lane loop
+  // and its tail. Zeros of both signs and NaNs of both signs are the values whose
+  // order the lanes must keep; with four values the 349,524 sequences per type
+  // run in a fraction of a second, a fifth value would take several times longer.
+  const std::vector<T> alphabet{T{-0.0}, T{0.0}, SafeCopy<T>(quiet_nan | 1),
+                                SafeCopy<T>(sign | quiet_nan | 1)};
+  if constexpr (std::is_same_v<T, float>) {
+    CheckTotalOrderSequences<FloatType, 9>(alphabet);
+  } else {
+    CheckTotalOrderSequences<DoubleType, 9>(alphabet);
+  }
+}
+
+TEST(TestFloatStatistics, TotalOrderMatchesReferenceOnLongSequences) {
+  CheckTotalOrderLongSequences<float>();
+  CheckTotalOrderLongSequences<double>();
 }
 
 // One Update() or UpdateSpaced() call of the fuzz test.
