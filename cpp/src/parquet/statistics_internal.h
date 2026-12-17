@@ -17,13 +17,13 @@
 
 #pragma once
 
+#include <bit>
 #include <compare>
 #include <cstdint>
 #include <limits>
 #include <type_traits>
 
 #include "arrow/util/float16.h"
-#include "arrow/util/ubsan.h"
 
 namespace parquet::internal {
 
@@ -32,7 +32,7 @@ namespace parquet::internal {
 template <typename Int, typename T>
 inline Int TotalOrderKey(T value) {
   // https://parquet.apache.org/blog/2026/05/29/taming-floating-point-statistics-in-apache-parquet-ieee-754-total-order-and-nan-counts/
-  auto bits = ::arrow::util::SafeCopy<Int>(value);
+  auto bits = std::bit_cast<Int>(value);
   using UInt = std::make_unsigned_t<Int>;
   constexpr int sign_shift = sizeof(Int) * 8 - 1;
   bits ^= static_cast<Int>(static_cast<UInt>(bits >> sign_shift) >> 1);

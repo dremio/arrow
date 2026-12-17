@@ -18,6 +18,7 @@
 #include "parquet/statistics.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <compare>
 #include <concepts>
@@ -32,6 +33,7 @@
 #include "arrow/type.h"
 #include "arrow/type_traits.h"
 #include "arrow/util/bit_run_reader.h"
+#include "arrow/util/bitmap_reader.h"
 #include "arrow/util/checked_cast.h"
 #include "arrow/util/endian.h"
 #include "arrow/util/float16.h"
@@ -815,126 +817,168 @@ class FloatingValueSummary {
   std::optional<std::pair<T, T>> bounds_;
 };
 
-// Numeric bounds and NaN count of float values. NaN fails every comparison, so
-// it never replaces a bound. Independent lanes let the compiler vectorize the
-// loop.
+// The number of independent accumulators in the loops over float values below:
+// with fixed-size lanes the compiler vectorizes the loops.
 template <typename T>
-class NumericBounds {
+constexpr int kFloatLanes = 32 / sizeof(T);
+
+// Call `update(int lane, T value)` for each value, cycling through the lanes.
+template <typename T, typename Update>
+void ForEachInLanes(const T* values, int64_t length, Update&& update) {
+  constexpr int kLanes = kFloatLanes<T>;
+  int64_t i = 0;
+  for (; i + kLanes <= length; i += kLanes) {
+    T block[kLanes];
+    std::memcpy(block, values + i, sizeof(block));
+    for (int lane = 0; lane < kLanes; ++lane) {
+      update(lane, block[lane]);
+    }
+  }
+  for (; i < length; ++i) {
+    update(0, SafeLoad(values + i));
+  }
+}
+
+// The smallest and largest IEEE 754 total-order key of float values. With
+// `skip_nan`, NaN gets a key that never wins, and the NaNs are counted.
+template <typename T, bool skip_nan>
+class TotalOrderKeyBounds {
  public:
-  NumericBounds() {
-    std::fill_n(min_, kLanes, std::numeric_limits<T>::infinity());
-    std::fill_n(max_, kLanes, -std::numeric_limits<T>::infinity());
+  using Int = std::conditional_t<sizeof(T) == 4, int32_t, int64_t>;
+
+  TotalOrderKeyBounds() {
+    std::fill_n(min_, kLanes, std::numeric_limits<Int>::max());
+    std::fill_n(max_, kLanes, std::numeric_limits<Int>::min());
   }
 
   void Add(const T* values, int64_t length) {
-    T min[kLanes];
-    T max[kLanes];
+    Int min[kLanes];
+    Int max[kLanes];
     std::copy_n(min_, kLanes, min);
     std::copy_n(max_, kLanes, max);
     int64_t nan_count = 0;
-    auto update = [&](int lane, T value) {
-      nan_count += value != value;
-      min[lane] = value < min[lane] ? value : min[lane];
-      max[lane] = value > max[lane] ? value : max[lane];
-    };
-    int64_t i = 0;
-    for (; i + kLanes <= length; i += kLanes) {
-      T block[kLanes];
-      std::memcpy(block, values + i, sizeof(block));
-      for (int lane = 0; lane < kLanes; ++lane) {
-        update(lane, block[lane]);
+    ForEachInLanes(values, length, [&](int lane, T value) {
+      const Int key = internal::TotalOrderKey<Int>(value);
+      if constexpr (skip_nan) {
+        const bool is_nan = value != value;
+        nan_count += is_nan;
+        min[lane] = std::min(min[lane], is_nan ? std::numeric_limits<Int>::max() : key);
+        max[lane] = std::max(max[lane], is_nan ? std::numeric_limits<Int>::min() : key);
+      } else {
+        min[lane] = std::min(min[lane], key);
+        max[lane] = std::max(max[lane], key);
       }
-    }
-    for (; i < length; ++i) {
-      update(0, SafeLoad(values + i));
-    }
+    });
     std::copy_n(min, kLanes, min_);
     std::copy_n(max, kLanes, max_);
     nan_count_ += nan_count;
-    num_values_ += length;
   }
 
-  T min() const { return *std::min_element(min_, min_ + kLanes); }
-  T max() const { return *std::max_element(max_, max_ + kLanes); }
+  // The key transform is its own inverse, so it maps a key back to the value.
+  std::pair<T, T> bounds() const {
+    const Int min = *std::min_element(min_, min_ + kLanes);
+    const Int max = *std::max_element(max_, max_ + kLanes);
+    return {std::bit_cast<T>(internal::TotalOrderKey<Int>(min)),
+            std::bit_cast<T>(internal::TotalOrderKey<Int>(max))};
+  }
+
   int64_t nan_count() const { return nan_count_; }
-  int64_t num_values() const { return num_values_; }
 
  private:
-  static constexpr int kLanes = 32 / sizeof(T);
-  T min_[kLanes];
-  T max_[kLanes];
+  static constexpr int kLanes = kFloatLanes<T>;
+  Int min_[kLanes];
+  Int max_[kLanes];
   int64_t nan_count_ = 0;
-  int64_t num_values_ = 0;
 };
 
+// Call `visit(const T* values, int64_t length, int64_t num_copies, T copy)` for
+// blocks of the input in which each null slot holds `copy`, a valid value of the
+// same block, so that loops over a block need no validity checks. A copy changes
+// neither the bounds nor which values are present; `num_copies` lets counts be
+// corrected. Blocks without valid values are skipped. Return the number of valid
+// values.
+template <typename T, typename Visit>
+int64_t VisitFilledBlocks(const T* values, int64_t length, const uint8_t* valid_bits,
+                          int64_t valid_bits_offset, Visit&& visit) {
+  if (valid_bits == nullptr) {
+    visit(values, length, 0, T{});
+    return length;
+  }
+  T block[64];
+  int64_t num_valid = 0;
+  int64_t position = 0;
+  // `word` holds the validity of the next `num_bits` values.
+  auto visit_word = [&](uint64_t word, int num_bits) {
+    const int popcount = std::popcount(word);
+    num_valid += popcount;
+    if (popcount == num_bits) {
+      visit(values + position, num_bits, 0, T{});
+    } else if (popcount > 0) {
+      std::memcpy(block, values + position, num_bits * sizeof(T));
+      const T copy = block[std::countr_zero(word)];
+      const uint64_t mask = num_bits == 64 ? ~uint64_t{0} : (uint64_t{1} << num_bits) - 1;
+      for (uint64_t nulls = ~word & mask; nulls != 0; nulls &= nulls - 1) {
+        block[std::countr_zero(nulls)] = copy;
+      }
+      visit(block, num_bits, num_bits - popcount, copy);
+    }
+    position += num_bits;
+  };
+  ::arrow::internal::BitmapWordReader<uint64_t> reader(valid_bits, valid_bits_offset,
+                                                       length);
+  for (int64_t i = 0; i < reader.words(); ++i) {
+    visit_word(reader.NextWord(), 64);
+  }
+  uint64_t word = 0;
+  int num_bits = 0;
+  for (int i = reader.trailing_bytes(); i > 0; --i) {
+    int byte_bits = 0;
+    const uint64_t byte = reader.NextTrailingByte(byte_bits);
+    if (num_bits + byte_bits > 64) {
+      visit_word(word, num_bits);
+      word = 0;
+      num_bits = 0;
+    }
+    word |= byte << num_bits;
+    num_bits += byte_bits;
+  }
+  if (num_bits > 0) {
+    visit_word(word, num_bits);
+  }
+  return num_valid;
+}
+
 // Same result as FloatingValueSummary<T, IEEE_754_TOTAL_ORDER>, for FLOAT and
-// DOUBLE, mostly in loops the compiler can vectorize. On non-NaN values total
-// order is numeric order, except that -0.0 sorts before +0.0. So the bounds are
-// the numeric bounds of the non-NaN values, unless a bound is a zero (its sign
-// then comes from the zeros present) or every value is NaN (the bounds are then
-// the smallest and largest NaN by total order).
-//
-// `visit_runs(visit_run)` must call `visit_run(const T* values, int64_t length)`
-// for each run of non-null values; the rare passes call it again.
-template <typename T, typename VisitRuns>
+// DOUBLE, in loops the compiler can vectorize: the bounds are the smallest and
+// largest total-order key of the non-NaN values or, if every value is NaN, of
+// the NaNs.
+template <typename T>
   requires(std::same_as<T, float> || std::same_as<T, double>)
-std::optional<std::pair<T, T>> TotalOrderBounds(VisitRuns&& visit_runs,
+std::optional<std::pair<T, T>> TotalOrderBounds(const T* values, int64_t length,
+                                                const uint8_t* valid_bits,
+                                                int64_t valid_bits_offset,
                                                 int64_t* nan_count) {
-  NumericBounds<T> numeric;
-  visit_runs([&](const T* values, int64_t length) { numeric.Add(values, length); });
-  *nan_count = numeric.nan_count();
-  if (numeric.num_values() == 0) {
+  TotalOrderKeyBounds<T, /*skip_nan=*/true> non_nan;
+  int64_t nan_copies = 0;
+  const int64_t num_values = VisitFilledBlocks(
+      values, length, valid_bits, valid_bits_offset,
+      [&](const T* block, int64_t block_length, int64_t num_copies, T copy) {
+        non_nan.Add(block, block_length);
+        nan_copies += copy != copy ? num_copies : 0;
+      });
+  *nan_count = non_nan.nan_count() - nan_copies;
+  if (num_values == 0) {
     return std::nullopt;
   }
-
-  using Int = std::conditional_t<sizeof(T) == 4, int32_t, int64_t>;
-  if (numeric.nan_count() == numeric.num_values()) {
-    // All NaN: keep the smallest and largest NaN by total order.
-    std::optional<std::pair<T, T>> bounds;
-    Int min_key = 0;
-    Int max_key = 0;
-    visit_runs([&](const T* values, int64_t length) {
-      for (int64_t i = 0; i < length; ++i) {
-        const T value = SafeLoad(values + i);
-        const Int key = internal::TotalOrderKey<Int>(value);
-        if (!bounds) {
-          bounds.emplace(value, value);
-          min_key = max_key = key;
-        } else if (key < min_key) {
-          bounds->first = value;
-          min_key = key;
-        } else if (key > max_key) {
-          bounds->second = value;
-          max_key = key;
-        }
-      }
-    });
-    return bounds;
+  if (*nan_count < num_values) {
+    return non_nan.bounds();
   }
-
-  T min = numeric.min();
-  T max = numeric.max();
-  if (min == 0 || max == 0) {
-    // A zero bound has the sign of the zeros present: -0.0 for the min if any,
-    // +0.0 for the max if any.
-    constexpr Int kNegativeZero = std::numeric_limits<Int>::min();
-    bool has_negative_zero = false;
-    bool has_positive_zero = false;
-    visit_runs([&](const T* values, int64_t length) {
-      for (int64_t i = 0; i < length; ++i) {
-        const Int bits = SafeCopy<Int>(SafeLoad(values + i));
-        has_negative_zero |= bits == kNegativeZero;
-        has_positive_zero |= bits == 0;
-      }
-    });
-    if (min == 0) {
-      min = has_negative_zero ? T{-0.0} : T{0.0};
-    }
-    if (max == 0) {
-      max = has_positive_zero ? T{0.0} : T{-0.0};
-    }
-  }
-  return std::make_pair(min, max);
+  TotalOrderKeyBounds<T, /*skip_nan=*/false> all_nan;
+  VisitFilledBlocks(values, length, valid_bits, valid_bits_offset,
+                    [&](const T* block, int64_t block_length, int64_t, T) {
+                      all_nan.Add(block, block_length);
+                    });
+  return all_nan.bounds();
 }
 
 template <typename DType>
@@ -1297,15 +1341,8 @@ class TypedStatisticsImpl : public TypedStatistics<DType> {
       if constexpr (!std::same_as<DType, FLBAType>) {
         if (descr_->column_order().get_order() == ColumnOrder::IEEE_754_TOTAL_ORDER) {
           int64_t nan_count = 0;
-          auto bounds = TotalOrderBounds<T>(
-              [&](auto&& visit_run) {
-                ::arrow::internal::VisitSetBitRunsVoid(
-                    valid_bits, valid_bits_offset, length,
-                    [&](int64_t position, int64_t run_length) {
-                      visit_run(values + position, run_length);
-                    });
-              },
-              &nan_count);
+          auto bounds = TotalOrderBounds(values, length, valid_bits, valid_bits_offset,
+                                         &nan_count);
           if (statistics_.nan_count.has_value()) {
             *statistics_.nan_count += nan_count;
           }
