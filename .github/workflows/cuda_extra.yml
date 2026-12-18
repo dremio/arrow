@@ -103,10 +103,12 @@ jobs:
           fetch-depth: 0
           submodules: recursive
       - name: Restore Docker Volumes
-        uses: apache/infrastructure-actions/stash/restore@05004b32a492c4c39567cd8aea55ed9c27388d19
+        uses: actions/cache/restore@v6
         with:
           path: .docker
-          key: extra-${{ matrix.image }}-${{ matrix.ubuntu }}-${{ matrix.cuda }}
+          key: extra-${{ matrix.image }}-${{ matrix.ubuntu }}-${{ matrix.cuda }}-${{ github.run_id }}
+          restore-keys: |
+            extra-${{ matrix.image }}-${{ matrix.ubuntu }}-${{ matrix.cuda }}-
       - name: Setup Python
         uses: actions/setup-python@v7
         with:
@@ -133,11 +135,10 @@ jobs:
       - name: Save Docker Volumes
         if: ${{ !cancelled() }}
         continue-on-error: true
-        uses: apache/infrastructure-actions/stash/save@05004b32a492c4c39567cd8aea55ed9c27388d19
+        uses: actions/cache/save@v6
         with:
           path: .docker
-          key: extra-${{ matrix.image }}-${{ matrix.ubuntu }}-${{ matrix.cuda }}
-          include-hidden-files: true
+          key: extra-${{ matrix.image }}-${{ matrix.ubuntu }}-${{ matrix.cuda }}-${{ github.run_id }}
       - name: Docker Push
         if: >-
           success() && github.event_name == 'schedule'

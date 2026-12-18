@@ -123,10 +123,12 @@ jobs:
           fetch-depth: 0
           submodules: recursive
       - name: Restore Docker Volumes
-        uses: apache/infrastructure-actions/stash/restore@05004b32a492c4c39567cd8aea55ed9c27388d19
+        uses: actions/cache/restore@v6
         with:
           path: .docker
-          key: cpp-${{ matrix.image }}
+          key: cpp-${{ matrix.image }}-${{ github.run_id }}
+          restore-keys: |
+            cpp-${{ matrix.image }}-
       - name: Setup Python on hosted runner
         if: |
           matrix.runs-on == 'ubuntu-latest'
@@ -154,11 +156,10 @@ jobs:
       - name: Save Docker Volumes
         if: ${{ !cancelled() }}
         continue-on-error: true
-        uses: apache/infrastructure-actions/stash/save@05004b32a492c4c39567cd8aea55ed9c27388d19
+        uses: actions/cache/save@v6
         with:
           path: .docker
-          key: cpp-${{ matrix.image }}
-          include-hidden-files: true
+          key: cpp-${{ matrix.image }}-${{ github.run_id }}
       - name: Docker Push
         if: >-
           success() &&
@@ -260,20 +261,22 @@ jobs:
         run: |
           echo "cache-dir=$(ccache --get-config cache_dir)" >> $GITHUB_OUTPUT
       - name: Restore ccache
-        uses: apache/infrastructure-actions/stash/restore@05004b32a492c4c39567cd8aea55ed9c27388d19
+        uses: actions/cache/restore@v6
         with:
           path: ${{ steps.ccache-info.outputs.cache-dir }}
-          key: cpp-ccache-macos-${{ matrix.macos-version }}
+          key: cpp-ccache-macos-${{ matrix.macos-version }}-${{ github.run_id }}
+          restore-keys: |
+            cpp-ccache-macos-${{ matrix.macos-version }}-
       - name: Build
         run: |
           ci/scripts/cpp_build.sh $(pwd) $(pwd)/build
       - name: Save ccache
         if: ${{ !cancelled() }}
         continue-on-error: true
-        uses: apache/infrastructure-actions/stash/save@05004b32a492c4c39567cd8aea55ed9c27388d19
+        uses: actions/cache/save@v6
         with:
           path: ${{ steps.ccache-info.outputs.cache-dir }}
-          key: cpp-ccache-macos-${{ matrix.macos-version }}
+          key: cpp-ccache-macos-${{ matrix.macos-version }}-${{ github.run_id }}
       - name: Test
         shell: bash
         run: |
@@ -362,10 +365,12 @@ jobs:
         shell: msys2 {0}
         run: ci/scripts/msys2_setup.sh cpp
       - name: Restore ccache
-        uses: apache/infrastructure-actions/stash/restore@05004b32a492c4c39567cd8aea55ed9c27388d19
+        uses: actions/cache/restore@v6
         with:
           path: ccache
-          key: cpp-ccache-${{ matrix.msystem_lower}}
+          key: cpp-ccache-${{ matrix.msystem_lower}}-${{ github.run_id }}
+          restore-keys: |
+            cpp-ccache-${{ matrix.msystem_lower}}-
       - name: Build
         shell: msys2 {0}
         run: |
@@ -374,10 +379,10 @@ jobs:
       - name: Save ccache
         if: ${{ !cancelled() }}
         continue-on-error: true
-        uses: apache/infrastructure-actions/stash/save@05004b32a492c4c39567cd8aea55ed9c27388d19
+        uses: actions/cache/save@v6
         with:
           path: ccache
-          key: cpp-ccache-${{ matrix.msystem_lower}}
+          key: cpp-ccache-${{ matrix.msystem_lower}}-${{ github.run_id }}
       - name: Download Timezone Database
         if: matrix.msystem_upper == 'CLANG64'
         shell: bash

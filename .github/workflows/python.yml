@@ -107,10 +107,12 @@ jobs:
           fetch-depth: 0
           submodules: recursive
       - name: Restore Docker Volumes
-        uses: apache/infrastructure-actions/stash/restore@05004b32a492c4c39567cd8aea55ed9c27388d19
+        uses: actions/cache/restore@v6
         with:
           path: .docker
-          key: python-${{ matrix.name }}
+          key: python-${{ matrix.name }}-${{ github.run_id }}
+          restore-keys: |
+            python-${{ matrix.name }}-
       - name: Setup Python
         uses: actions/setup-python@v7
         with:
@@ -127,11 +129,10 @@ jobs:
       - name: Save Docker Volumes
         if: ${{ !cancelled() }}
         continue-on-error: true
-        uses: apache/infrastructure-actions/stash/save@05004b32a492c4c39567cd8aea55ed9c27388d19
+        uses: actions/cache/save@v6
         with:
           path: .docker
-          key: python-${{ matrix.name }}
-          include-hidden-files: true
+          key: python-${{ matrix.name }}-${{ github.run_id }}
       - name: Docker Push
         if: >-
           success() &&
@@ -213,10 +214,12 @@ jobs:
         shell: bash
         run: echo "cache-dir=$(ccache --get-config cache_dir)" >> $GITHUB_OUTPUT
       - name: Restore ccache
-        uses: apache/infrastructure-actions/stash/restore@05004b32a492c4c39567cd8aea55ed9c27388d19
+        uses: actions/cache/restore@v6
         with:
           path: ${{ steps.ccache-info.outputs.cache-dir }}
-          key: python-ccache-macos-${{ matrix.macos-version }}
+          key: python-ccache-macos-${{ matrix.macos-version }}-${{ github.run_id }}
+          restore-keys: |
+            python-ccache-macos-${{ matrix.macos-version }}-
       - name: Build
         shell: bash
         run: |
@@ -226,10 +229,10 @@ jobs:
       - name: Save ccache
         if: ${{ !cancelled() }}
         continue-on-error: true
-        uses: apache/infrastructure-actions/stash/save@05004b32a492c4c39567cd8aea55ed9c27388d19
+        uses: actions/cache/save@v6
         with:
           path: ${{ steps.ccache-info.outputs.cache-dir }}
-          key: python-ccache-macos-${{ matrix.macos-version }}
+          key: python-ccache-macos-${{ matrix.macos-version }}-${{ github.run_id }}
       - name: Test
         shell: bash
         run: ci/scripts/python_test.sh $(pwd) $(pwd)/build
@@ -275,10 +278,12 @@ jobs:
         run: |
           echo "usr-windows-dir="$(cygpath --absolute --windows /usr)"" >> $GITHUB_OUTPUT
       - name: Restore ccache
-        uses: apache/infrastructure-actions/stash/restore@05004b32a492c4c39567cd8aea55ed9c27388d19
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: python-ccache-windows
+          key: python-ccache-windows-${{ github.run_id }}
+          restore-keys: |
+            python-ccache-windows-
       - name: Build Arrow C++ and PyArrow
         shell: cmd
         env:
@@ -288,10 +293,10 @@ jobs:
       - name: Save ccache
         if: ${{ !cancelled() }}
         continue-on-error: true
-        uses: apache/infrastructure-actions/stash/save@05004b32a492c4c39567cd8aea55ed9c27388d19
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: python-ccache-windows
+          key: python-ccache-windows-${{ github.run_id }}
       - name: Test PyArrow
         shell: cmd
         run: |

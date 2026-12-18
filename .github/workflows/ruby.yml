@@ -88,10 +88,12 @@ jobs:
           fetch-depth: 0
           submodules: recursive
       - name: Restore Docker Volumes
-        uses: apache/infrastructure-actions/stash/restore@05004b32a492c4c39567cd8aea55ed9c27388d19
+        uses: actions/cache/restore@v6
         with:
           path: .docker
-          key: ruby-ubuntu-${{ matrix.ubuntu }}
+          key: ruby-ubuntu-${{ matrix.ubuntu }}-${{ github.run_id }}
+          restore-keys: |
+            ruby-ubuntu-${{ matrix.ubuntu }}-
       - name: Setup Python
         uses: actions/setup-python@v7
         with:
@@ -115,11 +117,10 @@ jobs:
       - name: Save Docker Volumes
         if: ${{ !cancelled() }}
         continue-on-error: true
-        uses: apache/infrastructure-actions/stash/save@05004b32a492c4c39567cd8aea55ed9c27388d19
+        uses: actions/cache/save@v6
         with:
           path: .docker
-          key: ruby-ubuntu-${{ matrix.ubuntu }}
-          include-hidden-files: true
+          key: ruby-ubuntu-${{ matrix.ubuntu }}-${{ github.run_id }}
       - name: Docker Push
         if: >-
           success() &&
@@ -192,10 +193,12 @@ jobs:
         shell: bash
         run: echo "cache-dir=$(ccache --get-config cache_dir)" >> $GITHUB_OUTPUT
       - name: Restore ccache
-        uses: apache/infrastructure-actions/stash/restore@05004b32a492c4c39567cd8aea55ed9c27388d19
+        uses: actions/cache/restore@v6
         with:
           path: ${{ steps.ccache-info.outputs.cache-dir }}
-          key: ruby-ccache-macos
+          key: ruby-ccache-macos-${{ github.run_id }}
+          restore-keys: |
+            ruby-ccache-macos-
       - name: Build C++
         run: |
           ci/scripts/cpp_build.sh $(pwd) $(pwd)/build
@@ -205,10 +208,10 @@ jobs:
       - name: Save ccache
         if: ${{ !cancelled() }}
         continue-on-error: true
-        uses: apache/infrastructure-actions/stash/save@05004b32a492c4c39567cd8aea55ed9c27388d19
+        uses: actions/cache/save@v6
         with:
           path: ${{ steps.ccache-info.outputs.cache-dir }}
-          key: ruby-ccache-macos
+          key: ruby-ccache-macos-${{ github.run_id }}
       - name: Test GLib
         shell: bash
         run: ci/scripts/c_glib_test.sh $(pwd) $(pwd)/build
@@ -278,11 +281,13 @@ jobs:
         run: |
           ridk exec bash ci\scripts\msys2_setup.sh ruby
       - name: Restore ccache
-        uses: apache/infrastructure-actions/stash/restore@05004b32a492c4c39567cd8aea55ed9c27388d19
+        uses: actions/cache/restore@v6
         with:
           # CCACHE_DIR is set by `msys2_setup.sh`
           path: ${{ env.CCACHE_DIR }}
-          key: ruby-ccache-ucrt${{ matrix.mingw-n-bits }}
+          key: ruby-ccache-ucrt${{ matrix.mingw-n-bits }}-${{ github.run_id }}
+          restore-keys: |
+            ruby-ccache-ucrt${{ matrix.mingw-n-bits }}-
       - name: Show ccache config
         run: |
           ccache --show-config
@@ -302,10 +307,10 @@ jobs:
       - name: Save ccache
         if: ${{ !cancelled() }}
         continue-on-error: true
-        uses: apache/infrastructure-actions/stash/save@05004b32a492c4c39567cd8aea55ed9c27388d19
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ruby-ccache-ucrt${{ matrix.mingw-n-bits }}
+          key: ruby-ccache-ucrt${{ matrix.mingw-n-bits }}-${{ github.run_id }}
       - name: RubyGems info
         id: rubygems-info
         run: |
@@ -415,10 +420,12 @@ jobs:
         run: |
           ci/scripts/ccache_setup.sh
       - name: Restore ccache
-        uses: apache/infrastructure-actions/stash/restore@05004b32a492c4c39567cd8aea55ed9c27388d19
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ruby-ccache-msvc
+          key: ruby-ccache-msvc-${{ github.run_id }}
+          restore-keys: |
+            ruby-ccache-msvc-
       - name: Show ccache config
         run: |
           ccache --show-config
@@ -471,7 +478,7 @@ jobs:
       - name: Save ccache
         if: ${{ !cancelled() }}
         continue-on-error: true
-        uses: apache/infrastructure-actions/stash/save@05004b32a492c4c39567cd8aea55ed9c27388d19
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ruby-ccache-msvc
+          key: ruby-ccache-msvc-${{ github.run_id }}

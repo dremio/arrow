@@ -188,10 +188,12 @@ jobs:
             echo "ARROW_VERSION=${version}" >> "${GITHUB_ENV}"
           fi
       - name: Restore ccache
-        uses: apache/infrastructure-actions/stash/restore@05004b32a492c4c39567cd8aea55ed9c27388d19
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.BUILD_DIR }}/${{ env.TARGET }}
-          key: package-linux-${{ matrix.id }}
+          key: package-linux-${{ matrix.id }}-${{ github.run_id }}
+          restore-keys: |
+            package-linux-${{ matrix.id }}-
       - name: Install dependencies
         run: |
           sudo apt update
@@ -255,11 +257,10 @@ jobs:
         if: >-
           !cancelled()
         continue-on-error: true
-        uses: apache/infrastructure-actions/stash/save@05004b32a492c4c39567cd8aea55ed9c27388d19
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.BUILD_DIR }}/${{ env.TARGET }}
-          key: package-linux-${{ matrix.id }}
-          include-hidden-files: true
+          key: package-linux-${{ matrix.id }}-${{ github.run_id }}
       - name: Docker Push
         continue-on-error: true
         if: >-
