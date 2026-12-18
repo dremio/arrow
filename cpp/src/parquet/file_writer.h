@@ -193,6 +193,8 @@ class PARQUET_EXPORT ParquetFileWriter {
   ParquetFileWriter();
   ~ParquetFileWriter();
 
+  /// Throws ParquetException naming the column if a column of `schema` has an
+  /// UNKNOWN column order, before anything is written to `sink`.
   static std::unique_ptr<ParquetFileWriter> Open(
       std::shared_ptr<::arrow::io::OutputStream> sink,
       std::shared_ptr<schema::GroupNode> schema,

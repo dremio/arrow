@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+#include <type_traits>
+
 #include "benchmark/benchmark.h"
 
 #include "arrow/array.h"
@@ -156,6 +158,58 @@ BENCHMARK_TEMPLATE(BM_WriteInt64Column, Repetition::OPTIONAL, Compression::ZSTD,
                    Encoding::BYTE_STREAM_SPLIT)
     ->Arg(1 << 20);
 #endif
+
+// Writes 1M floating-point values (uncompressed, PLAIN, statistics on).
+// Arguments: column order (0 = type-defined, 1 = IEEE 754 total order) and the
+// percentage of NaN values.
+template <typename DType>
+static void BM_WriteFloatingColumn(::benchmark::State& state) {
+  using T = typename DType::c_type;
+  constexpr int64_t kNumValues = 1 << 20;
+  const auto order = state.range(0) == 0 ? ColumnOrder::type_defined_
+                                         : ColumnOrder::ieee_754_total_order_;
+  const double nan_probability = state.range(1) / 100.0;
+
+  ::arrow::random::RandomArrayGenerator rgen(1337);
+  std::shared_ptr<::arrow::Array> values;
+  if constexpr (std::is_same_v<DType, DoubleType>) {
+    values = rgen.Float64(kNumValues, -1e6, 1e6, /*null_probability=*/0, nan_probability);
+  } else {
+    values = rgen.Float32(kNumValues, -1e6, 1e6, /*null_probability=*/0, nan_probability);
+  }
+  const T* raw_values = values->data()->GetValues<T>(1);
+
+  auto node = std::static_pointer_cast<PrimitiveNode>(
+      PrimitiveNode::Make("value", Repetition::REQUIRED, DType::type_num));
+  node->SetColumnOrder(order);
+  ColumnDescriptor schema(node, 0, 0);
+  std::shared_ptr<WriterProperties> properties =
+      WriterProperties::Builder().disable_dictionary()->build();
+  format::ColumnChunk thrift_metadata;
+  auto metadata = ColumnChunkMetaDataBuilder::Make(
+      properties, &schema, reinterpret_cast<uint8_t*>(&thrift_metadata));
+
+  for (auto _ : state) {
+    auto stream = CreateOutputStream();
+    std::unique_ptr<PageWriter> pager =
+        PageWriter::Open(stream, Compression::UNCOMPRESSED, metadata.get());
+    auto writer = std::static_pointer_cast<TypedColumnWriter<DType>>(
+        ColumnWriter::Make(metadata.get(), std::move(pager), properties.get()));
+    writer->WriteBatch(kNumValues, nullptr, nullptr, raw_values);
+    writer->Close();
+  }
+  state.SetBytesProcessed(state.iterations() * kNumValues * sizeof(T));
+  state.SetItemsProcessed(state.iterations() * kNumValues);
+}
+
+BENCHMARK_TEMPLATE(BM_WriteFloatingColumn, FloatType)
+    ->Name("BM_WriteFloatColumn")
+    ->ArgNames({"order", "nan_pct"})
+    ->ArgsProduct({{0, 1}, {0, 1}});
+BENCHMARK_TEMPLATE(BM_WriteFloatingColumn, DoubleType)
+    ->Name("BM_WriteDoubleColumn")
+    ->ArgNames({"order", "nan_pct"})
+    ->ArgsProduct({{0, 1}, {0, 1}});
 
 std::shared_ptr<Int64Reader> BuildReader(std::shared_ptr<Buffer>& buffer,
                                          int64_t num_values, Compression::type codec,
