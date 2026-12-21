@@ -40,7 +40,7 @@ set(ODBC_PACKAGE_VERSION_MAJOR "${arrow_VERSION_MAJOR}")
 set(ODBC_PACKAGE_VERSION_MINOR "${arrow_VERSION_MINOR}")
 set(ODBC_PACKAGE_VERSION_PATCH "${arrow_VERSION_PATCH}")
 set(ODBC_PACKAGE_NAME "Apache Arrow Flight SQL ODBC")
-set(ODBC_PACKAGE_VENDOR "Apache Software Foundation")
+set(ODBC_PACKAGE_VENDOR "Dremio Corporation")
 
 set(ARROW_FLIGHT_SQL_ODBC_SRCS entry_points.cc odbc_api.cc)
 
@@ -158,9 +158,11 @@ if(ARROW_FLIGHT_SQL_ODBC_INSTALLER)
   set(CPACK_PACKAGE_NAME ${ODBC_PACKAGE_NAME})
   # Make sure the MSI name contains only hyphens, not spaces
   string(REPLACE " " "-" CPACK_PACKAGE_NAME "${CPACK_PACKAGE_NAME}")
+  # Indicate that installers are built from Dremio
   set(CPACK_PACKAGE_VENDOR ${ODBC_PACKAGE_VENDOR})
-  set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Apache Arrow Flight SQL ODBC Driver")
-  set(CPACK_PACKAGE_CONTACT "dev@arrow.apache.org")
+  set(CPACK_PACKAGE_DESCRIPTION_SUMMARY
+      "Apache Arrow Flight SQL ODBC Driver (built from Dremio)")
+  set(CPACK_PACKAGE_CONTACT "https://community.dremio.com/")
 
   if(WIN32)
     install(PROGRAMS ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS}
@@ -174,6 +176,8 @@ if(ARROW_FLIGHT_SQL_ODBC_INSTALLER)
                     POST_EXCLUDE_REGEXES
                     ".*system32/.*\\.dll"
             RUNTIME DESTINATION bin COMPONENT ArrowFlightSQLODBC)
+
+    set(CPACK_WIX_PROPERTY_ARPHELPLINK "https://community.dremio.com/")
 
     set(CPACK_WIX_EXTRA_SOURCES
         "${CMAKE_CURRENT_SOURCE_DIR}/install/windows/arrow-flight-sql-odbc.wxs")
@@ -244,6 +248,7 @@ if(ARROW_FLIGHT_SQL_ODBC_INSTALLER)
       set(CPACK_STRIP_FILES ON)
 
       set(CPACK_RPM_PACKAGE_LICENSE "Apache-2.0")
+      set(CPACK_RPM_PACKAGE_URL "http://dremio.com")
       set(CPACK_RPM_USER_FILELIST
           "%license ${CPACK_PACKAGING_INSTALL_PREFIX}/${ODBC_DOC_INSTALL_DIR}/LICENSE.txt"
           "%license ${CPACK_PACKAGING_INSTALL_PREFIX}/${ODBC_DOC_INSTALL_DIR}/NOTICE.txt")
