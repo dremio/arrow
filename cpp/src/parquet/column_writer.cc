@@ -1126,9 +1126,13 @@ int64_t ColumnWriterImpl::Close() {
     FlushBufferedDataPages();
 
     auto [chunk_statistics, chunk_size_statistics] = GetChunkStatistics();
-    chunk_statistics.ApplyStatSizeLimits(
-        properties_->max_statistics_size(descr_->path()));
+    const size_t limit = properties_->max_statistics_size(descr_->path());
     chunk_statistics.set_is_signed(CanWriteLegacyStatistics(*descr_));
+    const auto& observer = properties_->chunk_statistics_observer();
+    if (observer && rows_written_ > 0 && chunk_statistics.is_set()) {
+      observer(*descr_, chunk_statistics, limit);
+    }
+    chunk_statistics.ApplyStatSizeLimits(limit);
 
     // Write stats only if the column has at least one row written
     if (rows_written_ > 0 && chunk_statistics.is_set()) {
