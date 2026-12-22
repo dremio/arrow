@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -391,6 +392,10 @@ struct PARQUET_EXPORT DictionaryFallbackInputs {
   int64_t dictionary_encoded_bytes_upper_bound() const noexcept;
 };
 
+/// Receives a column, its complete chunk statistics, and the per-bound size limit.
+using ChunkStatisticsObserver =
+    std::function<void(const ColumnDescriptor&, const EncodedStatistics&, size_t)>;
+
 /// Callback type to determine switching away from dictionary encoding.
 using DictionaryFallbackCriteria = bool (*)(const DictionaryFallbackInputs&) noexcept;
 
@@ -417,6 +422,7 @@ class PARQUET_EXPORT WriterProperties {
     explicit Builder(const WriterProperties& properties)
         : pool_(properties.memory_pool()),
           dictionary_pagesize_limit_(properties.dictionary_pagesize_limit()),
+          chunk_statistics_observer_(properties.chunk_statistics_observer()),
           dictionary_fallback_criteria_(properties.dictionary_fallback_criteria()),
           write_batch_size_(properties.write_batch_size()),
           max_row_group_length_(properties.max_row_group_length()),
@@ -529,6 +535,14 @@ class PARQUET_EXPORT WriterProperties {
     /// Pass nullptr (the default) to disable the callback.
     Builder* dictionary_fallback_criteria(DictionaryFallbackCriteria criteria) {
       dictionary_fallback_criteria_ = criteria;
+      return this;
+    }
+
+    /// Observe nonempty chunk statistics before size limits are applied. Arguments
+    /// are borrowed for this call only. Shared properties can invoke the observer
+    /// concurrently. Exceptions fail column close.
+    Builder* chunk_statistics_observer(ChunkStatisticsObserver observer) {
+      chunk_statistics_observer_ = std::move(observer);
       return this;
     }
 
@@ -952,13 +966,13 @@ class PARQUET_EXPORT WriterProperties {
       }
 
       return std::shared_ptr<WriterProperties>(new WriterProperties(
-          pool_, dictionary_pagesize_limit_, dictionary_fallback_criteria_,
-          write_batch_size_, max_row_group_length_, pagesize_, max_rows_per_page_,
-          version_, created_by_, page_checksum_enabled_, size_statistics_level_,
-          std::move(file_encryption_properties_), default_column_properties_,
-          column_properties, data_page_version_, store_decimal_as_integer_,
-          std::move(sorting_columns_), content_defined_chunking_enabled_,
-          content_defined_chunking_options_));
+          pool_, dictionary_pagesize_limit_, chunk_statistics_observer_,
+          dictionary_fallback_criteria_, write_batch_size_, max_row_group_length_,
+          pagesize_, max_rows_per_page_, version_, created_by_, page_checksum_enabled_,
+          size_statistics_level_, std::move(file_encryption_properties_),
+          default_column_properties_, column_properties, data_page_version_,
+          store_decimal_as_integer_, std::move(sorting_columns_),
+          content_defined_chunking_enabled_, content_defined_chunking_options_));
     }
 
    private:
@@ -966,6 +980,7 @@ class PARQUET_EXPORT WriterProperties {
 
     MemoryPool* pool_;
     int64_t dictionary_pagesize_limit_;
+    ChunkStatisticsObserver chunk_statistics_observer_;
     DictionaryFallbackCriteria dictionary_fallback_criteria_ = nullptr;
     int64_t write_batch_size_;
     int64_t max_row_group_length_;
@@ -1000,6 +1015,10 @@ class PARQUET_EXPORT WriterProperties {
   inline MemoryPool* memory_pool() const { return pool_; }
 
   inline int64_t dictionary_pagesize_limit() const { return dictionary_pagesize_limit_; }
+
+  const ChunkStatisticsObserver& chunk_statistics_observer() const {
+    return chunk_statistics_observer_;
+  }
 
   DictionaryFallbackCriteria dictionary_fallback_criteria() const {
     return dictionary_fallback_criteria_;
@@ -1138,6 +1157,7 @@ class PARQUET_EXPORT WriterProperties {
  private:
   explicit WriterProperties(
       MemoryPool* pool, int64_t dictionary_pagesize_limit,
+      ChunkStatisticsObserver chunk_statistics_observer,
       DictionaryFallbackCriteria dictionary_fallback_criteria, int64_t write_batch_size,
       int64_t max_row_group_length, int64_t pagesize, int64_t max_rows_per_page,
       ParquetVersion::type version, const std::string& created_by,
@@ -1150,6 +1170,7 @@ class PARQUET_EXPORT WriterProperties {
       CdcOptions content_defined_chunking_options)
       : pool_(pool),
         dictionary_pagesize_limit_(dictionary_pagesize_limit),
+        chunk_statistics_observer_(std::move(chunk_statistics_observer)),
         dictionary_fallback_criteria_(dictionary_fallback_criteria),
         write_batch_size_(write_batch_size),
         max_row_group_length_(max_row_group_length),
@@ -1170,6 +1191,7 @@ class PARQUET_EXPORT WriterProperties {
 
   MemoryPool* pool_;
   int64_t dictionary_pagesize_limit_;
+  ChunkStatisticsObserver chunk_statistics_observer_;
   DictionaryFallbackCriteria dictionary_fallback_criteria_;
   int64_t write_batch_size_;
   int64_t max_row_group_length_;

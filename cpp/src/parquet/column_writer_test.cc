@@ -115,7 +115,8 @@ class TestPrimitiveWriter : public PrimitiveTypedTest<TestType> {
       const ParquetVersion::type version = ParquetVersion::PARQUET_1_0,
       const ParquetDataPageVersion data_page_version = ParquetDataPageVersion::V1,
       bool enable_checksum = false, int64_t page_size = kDefaultDataPageSize,
-      int64_t max_rows_per_page = kDefaultMaxRowsPerPage) {
+      int64_t max_rows_per_page = kDefaultMaxRowsPerPage,
+      ChunkStatisticsObserver observer = {}) {
     sink_ = CreateOutputStream();
     WriterProperties::Builder wp_builder;
     wp_builder.version(version)->data_page_version(data_page_version);
@@ -130,6 +131,7 @@ class TestPrimitiveWriter : public PrimitiveTypedTest<TestType> {
     if (enable_checksum) {
       wp_builder.enable_page_checksum();
     }
+    wp_builder.chunk_statistics_observer(std::move(observer));
     wp_builder.max_statistics_size(column_properties.max_statistics_size());
     wp_builder.data_pagesize(page_size);
     wp_builder.max_rows_per_page(max_rows_per_page);
@@ -1353,6 +1355,39 @@ TEST_F(TestByteArrayValuesWriter, LimitStats) {
   writer->Close();
 
   ASSERT_TRUE(this->metadata_is_stats_set());
+}
+
+TEST_F(TestByteArrayValuesWriter, ObserveBeforeSizeLimit) {
+  this->SetUpSchema(Repetition::REQUIRED);
+  // Observe both ordinary and oversized chunks, but only persist bounds that fit.
+  for (size_t max_size : {3U, 4U}) {
+    ColumnProperties properties;
+    properties.set_max_statistics_size(max_size);
+    int calls = 0;
+    auto writer = this->BuildWriter(SMALL_SIZE, properties, ParquetVersion::PARQUET_1_0,
+                                    ParquetDataPageVersion::V1, false,
+                                    kDefaultDataPageSize, kDefaultMaxRowsPerPage,
+                                    [&](const ColumnDescriptor& column,
+                                        const EncodedStatistics& stats, size_t limit) {
+                                      ++calls;
+                                      EXPECT_EQ(limit, max_size);
+                                      EXPECT_TRUE(stats.has_min);
+                                      EXPECT_TRUE(stats.has_max);
+                                      EXPECT_EQ(&column, this->descr_);
+                                      EXPECT_EQ(stats.min(), "aaaa");
+                                      EXPECT_EQ(stats.max(), "zzzz");
+                                    });
+    const ByteArray values[] = {ByteArray("zzzz"), ByteArray("aaaa")};
+    writer->WriteBatch(2, nullptr, nullptr, values);
+    writer->Close();
+    writer->Close();
+    EXPECT_EQ(calls, 1);
+    auto stats = this->metadata_stats();
+    ASSERT_NE(stats, nullptr);
+    EXPECT_EQ(stats->HasMinMax(), max_size == 4);
+    EXPECT_TRUE(stats->HasNullCount());
+    EXPECT_EQ(stats->null_count(), 0);
+  }
 }
 
 TEST_F(TestByteArrayValuesWriter, CheckDefaultStats) {
