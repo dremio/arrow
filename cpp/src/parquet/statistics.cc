@@ -18,9 +18,14 @@
 #include "parquet/statistics.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <compare>
+#include <concepts>
 #include <cstring>
+#include <functional>
 #include <limits>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -28,22 +33,28 @@
 #include "arrow/type.h"
 #include "arrow/type_traits.h"
 #include "arrow/util/bit_run_reader.h"
+#include "arrow/util/bitmap_reader.h"
 #include "arrow/util/checked_cast.h"
 #include "arrow/util/endian.h"
 #include "arrow/util/float16.h"
 #include "arrow/util/logging_internal.h"
+#include "arrow/util/type_traits.h"
 #include "arrow/util/ubsan.h"
 #include "arrow/visit_data_inline.h"
 #include "parquet/encoding.h"
 #include "parquet/exception.h"
 #include "parquet/platform.h"
 #include "parquet/schema.h"
+#include "parquet/schema_internal.h"
+#include "parquet/statistics_internal.h"
+#include "parquet/types.h"
 #include "parquet/visit_type_inline.h"
 
 using arrow::default_memory_pool;
 using arrow::MemoryPool;
 using arrow::bit_util::FromLittleEndian;
 using arrow::internal::checked_cast;
+using arrow::internal::IsOneOf;
 using arrow::util::Float16;
 using arrow::util::SafeCopy;
 using arrow::util::SafeLoad;
@@ -51,6 +62,8 @@ using arrow::util::SafeLoadAs;
 
 namespace parquet {
 namespace {
+
+using internal::TotalOrderCompare;
 
 // ----------------------------------------------------------------------
 // Comparator implementations
@@ -352,6 +365,15 @@ struct CompareHelper<Float16LogicalType, /*is_signed=*/true> {
   }
 };
 
+float ToArrowFloat(float value) { return value; }
+
+double ToArrowFloat(double value) { return value; }
+
+Float16 ToArrowFloat(const FLBA& value) {
+  DCHECK_NE(value.ptr, nullptr);
+  return Float16::FromLittleEndian(value.ptr);
+}
+
 using ::std::optional;
 
 // A usable min/max pair always satisfies min <= max. The reverse ordering
@@ -578,6 +600,53 @@ class TypedComparatorImpl
   int type_length_;
 };
 
+template <typename DType>
+class TotalOrderComparatorImpl final
+    : public TypedComparator<typename RebindLogical<DType>::DType> {
+ public:
+  using T = typename RebindLogical<DType>::c_type;
+
+  bool Compare(const T& lhs, const T& rhs) const override {
+    return std::is_lt(TotalOrderCompare(ToArrowFloat(lhs), ToArrowFloat(rhs)));
+  }
+
+  std::pair<T, T> GetMinMax(const T* values, int64_t length) const override {
+    return GetMinMaxSpaced(values, length, /*valid_bits=*/nullptr,
+                           /*valid_bits_offset=*/0);
+  }
+
+  std::pair<T, T> GetMinMaxSpaced(const T* values, int64_t length,
+                                  const uint8_t* valid_bits,
+                                  int64_t valid_bits_offset) const override {
+    DCHECK_GT(length, 0);
+    T min{};
+    T max{};
+    bool has_value = false;
+    ::arrow::internal::VisitSetBitRunsVoid(
+        valid_bits, valid_bits_offset, length, [&](int64_t position, int64_t run_length) {
+          int64_t value_index = 0;
+          if (!has_value) {
+            const T value = SafeLoad(values + position);
+            min = value;
+            max = value;
+            has_value = true;
+            value_index = 1;
+          }
+          for (; value_index < run_length; ++value_index) {
+            const T value = SafeLoad(values + position + value_index);
+            min = Compare(value, min) ? value : min;
+            max = Compare(max, value) ? value : max;
+          }
+        });
+    DCHECK(has_value);
+    return {min, max};
+  }
+
+  std::pair<T, T> GetMinMax(const ::arrow::Array& values) const override {
+    ParquetException::NYI(values.type()->ToString());
+  }
+};
+
 // ARROW-11675: A hand-written version of GetMinMax(), to work around
 // what looks like a MSVC code generation bug.
 // This does not seem to be required for GetMinMaxSpaced().
@@ -654,6 +723,265 @@ LogicalType::Type::type LogicalTypeId(const Statistics& stats) {
   return LogicalTypeId(stats.descr());
 }
 
+template <typename T>
+concept ArrowFloatValue = IsOneOf<T, float, double, Float16>::value;
+
+template <ArrowFloatValue T>
+bool IsNaNValue(T value) {
+  return std::isnan(value);
+}
+
+template <>
+bool IsNaNValue<Float16>(Float16 value) {
+  return value.is_nan();
+}
+
+// Return false if the incoming bounds should be ignored.
+template <typename T>
+bool MergeTotalOrderBounds(std::optional<std::pair<T, T>>& bounds, const T& min,
+                           const T& max) {
+  const bool is_nan = IsNaNValue(ToArrowFloat(min));
+  DCHECK_EQ(is_nan, IsNaNValue(ToArrowFloat(max)));
+  if (!bounds) {
+    bounds.emplace(min, max);
+    return true;
+  }
+
+  // Numeric bounds take precedence over all-NaN bounds.
+  const bool current_is_nan = IsNaNValue(ToArrowFloat(bounds->first));
+  DCHECK_EQ(current_is_nan, IsNaNValue(ToArrowFloat(bounds->second)));
+  if (current_is_nan != is_nan) {
+    if (is_nan) {
+      return false;
+    }
+    bounds.emplace(min, max);
+    return true;
+  }
+
+  if (std::is_lt(TotalOrderCompare(ToArrowFloat(min), ToArrowFloat(bounds->first)))) {
+    bounds->first = min;
+  }
+  if (std::is_lt(TotalOrderCompare(ToArrowFloat(bounds->second), ToArrowFloat(max)))) {
+    bounds->second = max;
+  }
+  return true;
+}
+
+template <ArrowFloatValue T, ColumnOrder::type column_order>
+  requires(column_order == ColumnOrder::TYPE_DEFINED_ORDER ||
+           column_order == ColumnOrder::IEEE_754_TOTAL_ORDER)
+class FloatingValueSummary {
+ public:
+  void Add(const T& value) {
+    const bool is_nan = IsNaNValue(value);
+    if (is_nan) {
+      ++nan_count_;
+      if (column_order == ColumnOrder::TYPE_DEFINED_ORDER || !is_all_nan_) {
+        return;
+      }
+    }
+
+    if (!bounds_ || (is_all_nan_ && !is_nan)) {
+      bounds_.emplace(value, value);
+      is_all_nan_ = is_nan;
+      return;
+    }
+    UpdateBounds(value);
+  }
+
+  int64_t nan_count() const { return nan_count_; }
+
+  const std::optional<std::pair<T, T>>& bounds() const { return bounds_; }
+
+ private:
+  static bool Less(const T& lhs, const T& rhs) {
+    if constexpr (column_order == ColumnOrder::IEEE_754_TOTAL_ORDER) {
+      return std::is_lt(TotalOrderCompare(lhs, rhs));
+    } else {
+      return lhs < rhs;
+    }
+  }
+
+  void UpdateBounds(const T& value) {
+    DCHECK(bounds_.has_value());
+    auto& min = bounds_->first;
+    auto& max = bounds_->second;
+    if (Less(value, min)) {
+      min = value;
+    } else if (Less(max, value)) {
+      max = value;
+    }
+  }
+
+  int64_t nan_count_ = 0;
+  bool is_all_nan_ = true;
+  std::optional<std::pair<T, T>> bounds_;
+};
+
+// The number of independent accumulators in the loops over float values below:
+// with fixed-size lanes the compiler vectorizes the loops.
+template <typename T>
+constexpr int kFloatLanes = 32 / sizeof(T);
+
+// Call `update(int lane, T value)` for each value, cycling through the lanes.
+template <typename T, typename Update>
+void ForEachInLanes(const T* values, int64_t length, Update&& update) {
+  constexpr int kLanes = kFloatLanes<T>;
+  int64_t i = 0;
+  for (; i + kLanes <= length; i += kLanes) {
+    T block[kLanes];
+    std::memcpy(block, values + i, sizeof(block));
+    for (int lane = 0; lane < kLanes; ++lane) {
+      update(lane, block[lane]);
+    }
+  }
+  for (; i < length; ++i) {
+    update(0, SafeLoad(values + i));
+  }
+}
+
+// The smallest and largest IEEE 754 total-order key of float values. With
+// `skip_nan`, NaN gets a key that never wins, and the NaNs are counted.
+template <typename T, bool skip_nan>
+class TotalOrderKeyBounds {
+ public:
+  using Int = std::conditional_t<sizeof(T) == 4, int32_t, int64_t>;
+
+  TotalOrderKeyBounds() {
+    std::fill_n(min_, kLanes, std::numeric_limits<Int>::max());
+    std::fill_n(max_, kLanes, std::numeric_limits<Int>::min());
+  }
+
+  void Add(const T* values, int64_t length) {
+    Int min[kLanes];
+    Int max[kLanes];
+    std::copy_n(min_, kLanes, min);
+    std::copy_n(max_, kLanes, max);
+    int64_t nan_count = 0;
+    ForEachInLanes(values, length, [&](int lane, T value) {
+      const Int key = internal::TotalOrderKey<Int>(value);
+      if constexpr (skip_nan) {
+        const bool is_nan = value != value;
+        nan_count += is_nan;
+        min[lane] = std::min(min[lane], is_nan ? std::numeric_limits<Int>::max() : key);
+        max[lane] = std::max(max[lane], is_nan ? std::numeric_limits<Int>::min() : key);
+      } else {
+        min[lane] = std::min(min[lane], key);
+        max[lane] = std::max(max[lane], key);
+      }
+    });
+    std::copy_n(min, kLanes, min_);
+    std::copy_n(max, kLanes, max_);
+    nan_count_ += nan_count;
+  }
+
+  // The key transform is its own inverse, so it maps a key back to the value.
+  std::pair<T, T> bounds() const {
+    const Int min = *std::min_element(min_, min_ + kLanes);
+    const Int max = *std::max_element(max_, max_ + kLanes);
+    return {std::bit_cast<T>(internal::TotalOrderKey<Int>(min)),
+            std::bit_cast<T>(internal::TotalOrderKey<Int>(max))};
+  }
+
+  int64_t nan_count() const { return nan_count_; }
+
+ private:
+  static constexpr int kLanes = kFloatLanes<T>;
+  Int min_[kLanes];
+  Int max_[kLanes];
+  int64_t nan_count_ = 0;
+};
+
+// Call `visit(const T* values, int64_t length, int64_t num_copies, T copy)` for
+// blocks of the input in which each null slot holds `copy`, a valid value of the
+// same block, so that loops over a block need no validity checks. A copy changes
+// neither the bounds nor which values are present; `num_copies` lets counts be
+// corrected. Blocks without valid values are skipped. Return the number of valid
+// values.
+template <typename T, typename Visit>
+int64_t VisitFilledBlocks(const T* values, int64_t length, const uint8_t* valid_bits,
+                          int64_t valid_bits_offset, Visit&& visit) {
+  if (valid_bits == nullptr) {
+    visit(values, length, 0, T{});
+    return length;
+  }
+  T block[64];
+  int64_t num_valid = 0;
+  int64_t position = 0;
+  // `word` holds the validity of the next `num_bits` values.
+  auto visit_word = [&](uint64_t word, int num_bits) {
+    const int popcount = std::popcount(word);
+    num_valid += popcount;
+    if (popcount == num_bits) {
+      visit(values + position, num_bits, 0, T{});
+    } else if (popcount > 0) {
+      std::memcpy(block, values + position, num_bits * sizeof(T));
+      const T copy = block[std::countr_zero(word)];
+      const uint64_t mask = num_bits == 64 ? ~uint64_t{0} : (uint64_t{1} << num_bits) - 1;
+      for (uint64_t nulls = ~word & mask; nulls != 0; nulls &= nulls - 1) {
+        block[std::countr_zero(nulls)] = copy;
+      }
+      visit(block, num_bits, num_bits - popcount, copy);
+    }
+    position += num_bits;
+  };
+  ::arrow::internal::BitmapWordReader<uint64_t> reader(valid_bits, valid_bits_offset,
+                                                       length);
+  for (int64_t i = 0; i < reader.words(); ++i) {
+    visit_word(reader.NextWord(), 64);
+  }
+  uint64_t word = 0;
+  int num_bits = 0;
+  for (int i = reader.trailing_bytes(); i > 0; --i) {
+    int byte_bits = 0;
+    const uint64_t byte = reader.NextTrailingByte(byte_bits);
+    if (num_bits + byte_bits > 64) {
+      visit_word(word, num_bits);
+      word = 0;
+      num_bits = 0;
+    }
+    word |= byte << num_bits;
+    num_bits += byte_bits;
+  }
+  if (num_bits > 0) {
+    visit_word(word, num_bits);
+  }
+  return num_valid;
+}
+
+// Same result as FloatingValueSummary<T, IEEE_754_TOTAL_ORDER>, for FLOAT and
+// DOUBLE, in loops the compiler can vectorize: the bounds are the smallest and
+// largest total-order key of the non-NaN values or, if every value is NaN, of
+// the NaNs.
+template <typename T>
+  requires(std::same_as<T, float> || std::same_as<T, double>)
+std::optional<std::pair<T, T>> TotalOrderBounds(const T* values, int64_t length,
+                                                const uint8_t* valid_bits,
+                                                int64_t valid_bits_offset,
+                                                int64_t* nan_count) {
+  TotalOrderKeyBounds<T, /*skip_nan=*/true> non_nan;
+  int64_t nan_copies = 0;
+  const int64_t num_values = VisitFilledBlocks(
+      values, length, valid_bits, valid_bits_offset,
+      [&](const T* block, int64_t block_length, int64_t num_copies, T copy) {
+        non_nan.Add(block, block_length);
+        nan_copies += copy != copy ? num_copies : 0;
+      });
+  *nan_count = non_nan.nan_count() - nan_copies;
+  if (num_values == 0) {
+    return std::nullopt;
+  }
+  if (*nan_count < num_values) {
+    return non_nan.bounds();
+  }
+  TotalOrderKeyBounds<T, /*skip_nan=*/false> all_nan;
+  VisitFilledBlocks(values, length, valid_bits, valid_bits_offset,
+                    [&](const T* block, int64_t block_length, int64_t, T) {
+                      all_nan.Add(block, block_length);
+                    });
+  return all_nan.bounds();
+}
+
 template <typename DType>
 class TypedStatisticsImpl : public TypedStatistics<DType> {
  public:
@@ -666,13 +994,14 @@ class TypedStatisticsImpl : public TypedStatistics<DType> {
         min_buffer_(AllocateBuffer(pool_, 0)),
         max_buffer_(AllocateBuffer(pool_, 0)),
         logical_type_(LogicalTypeId(descr_)) {
-    if (descr->sort_order() != SortOrder::UNKNOWN) {
+    if (descr->can_use_min_max()) {
       comparator_ = MakeComparator<DType>(descr);
     }
     TypedStatisticsImpl::Reset();
   }
 
-  // Create stats from provided values.
+  // Only used by the deprecated Statistics::Make overload. Remove it after that
+  // overload has been removed.
   TypedStatisticsImpl(const T& min, const T& max, int64_t num_values, int64_t null_count,
                       int64_t distinct_count)
       : pool_(default_memory_pool()),
@@ -692,17 +1021,19 @@ class TypedStatisticsImpl : public TypedStatistics<DType> {
   // Create stats from a thrift Statistics object.
   TypedStatisticsImpl(const ColumnDescriptor* descr, const std::string& encoded_min,
                       const std::string& encoded_max, int64_t num_values,
-                      int64_t null_count, int64_t distinct_count, bool has_min_max,
+                      int64_t null_count, int64_t distinct_count,
+                      std::optional<int64_t> nan_count, bool has_min_max,
                       bool has_null_count, bool has_distinct_count, MemoryPool* pool)
       : TypedStatisticsImpl(descr, encoded_min, encoded_max, num_values, null_count,
-                            distinct_count, has_min_max, has_null_count,
+                            distinct_count, nan_count, has_min_max, has_null_count,
                             has_distinct_count,
                             /*is_min_value_exact=*/std::nullopt,
                             /*is_max_value_exact=*/std::nullopt, pool) {}
 
   TypedStatisticsImpl(const ColumnDescriptor* descr, const std::string& encoded_min,
                       const std::string& encoded_max, int64_t num_values,
-                      int64_t null_count, int64_t distinct_count, bool has_min_max,
+                      int64_t null_count, int64_t distinct_count,
+                      std::optional<int64_t> nan_count, bool has_min_max,
                       bool has_null_count, bool has_distinct_count,
                       std::optional<bool> is_min_value_exact,
                       std::optional<bool> is_max_value_exact, MemoryPool* pool)
@@ -713,6 +1044,10 @@ class TypedStatisticsImpl : public TypedStatistics<DType> {
     } else {
       has_null_count_ = false;
     }
+    // Only FLOAT, DOUBLE and FLOAT16 columns may carry a NaN count.
+    if (schema::IsFloatingPointType(*descr)) {
+      statistics_.nan_count = nan_count;
+    }
     if (has_distinct_count) {
       SetDistinctCount(distinct_count);
     } else {
@@ -720,8 +1055,17 @@ class TypedStatisticsImpl : public TypedStatistics<DType> {
     }
 
     if (has_min_max) {
-      PlainDecode(encoded_min, &min_);
-      PlainDecode(encoded_max, &max_);
+      if constexpr (IsOneOf<DType, ByteArrayType, FLBAType>::value) {
+        T decoded_min;
+        T decoded_max;
+        PlainDecode(encoded_min, &decoded_min);
+        PlainDecode(encoded_max, &decoded_max);
+        Copy(decoded_min, &min_, min_buffer_.get());
+        Copy(decoded_max, &max_, max_buffer_.get());
+      } else {
+        PlainDecode(encoded_min, &min_);
+        PlainDecode(encoded_max, &max_);
+      }
       statistics_.is_min_value_exact = is_min_value_exact;
       statistics_.is_max_value_exact = is_max_value_exact;
     }
@@ -760,6 +1104,10 @@ class TypedStatisticsImpl : public TypedStatistics<DType> {
     } else if (IsMeaningfulLogicalType(other_logical_type)) {
       return false;
     }
+    if (descr_->column_order().get_order() !=
+        raw_other.descr()->column_order().get_order()) {
+      return false;
+    }
 
     const auto& other = checked_cast<const TypedStatisticsImpl&>(raw_other);
 
@@ -768,9 +1116,11 @@ class TypedStatisticsImpl : public TypedStatistics<DType> {
       if (!MinMaxEqual(other)) return false;
     }
 
-    return null_count() == other.null_count() &&
-           distinct_count() == other.distinct_count() &&
-           num_values() == other.num_values() &&
+    return HasNullCount() == other.HasNullCount() &&
+           (!HasNullCount() || null_count() == other.null_count()) &&
+           HasDistinctCount() == other.HasDistinctCount() &&
+           (!HasDistinctCount() || distinct_count() == other.distinct_count()) &&
+           nan_count() == other.nan_count() && num_values() == other.num_values() &&
            is_min_value_exact() == other.is_min_value_exact() &&
            is_max_value_exact() == other.is_max_value_exact();
   }
@@ -787,6 +1137,9 @@ class TypedStatisticsImpl : public TypedStatistics<DType> {
   }
 
   void Merge(const TypedStatistics<DType>& other) override {
+    if (descr_->column_order().get_order() != other.descr()->column_order().get_order()) {
+      throw ParquetException("Cannot merge statistics with different column orders");
+    }
     this->num_values_ += other.num_values();
     // null_count is always valid when merging page statistics into
     // column chunk statistics.
@@ -803,6 +1156,12 @@ class TypedStatisticsImpl : public TypedStatistics<DType> {
     } else {
       // Otherwise clear has_distinct_count_ as distinct count cannot be merged.
       this->has_distinct_count_ = false;
+    }
+    const auto other_nan_count = other.nan_count();
+    if (statistics_.nan_count.has_value() && other_nan_count.has_value()) {
+      *statistics_.nan_count += *other_nan_count;
+    } else {
+      statistics_.nan_count.reset();
     }
     // Do not clear min/max here if the other side does not provide
     // min/max which may happen when other is an empty stats or all
@@ -823,12 +1182,11 @@ class TypedStatisticsImpl : public TypedStatistics<DType> {
       IncrementNumValues(values.length() - values.null_count());
     }
 
-    if (values.null_count() == values.length()) {
+    if (values.null_count() == values.length() || comparator_ == nullptr) {
       return;
     }
 
-    if (comparator_ == nullptr) return;
-    SetMinMaxPair(comparator_->GetMinMax(values));
+    UpdateArrayBounds(values, update_counts);
   }
 
   const T& min() const override { return min_; }
@@ -867,11 +1225,15 @@ class TypedStatisticsImpl : public TypedStatistics<DType> {
     if (HasDistinctCount()) {
       s.set_distinct_count(this->distinct_count());
     }
+    if (statistics_.nan_count.has_value()) {
+      s.set_nan_count(*statistics_.nan_count);
+    }
     return s;
   }
 
   int64_t null_count() const override { return statistics_.null_count; }
   int64_t distinct_count() const override { return statistics_.distinct_count; }
+  std::optional<int64_t> nan_count() const override { return statistics_.nan_count; }
   int64_t num_values() const override { return num_values_; }
   std::optional<bool> is_min_value_exact() const override {
     return statistics_.is_min_value_exact;
@@ -913,6 +1275,7 @@ class TypedStatisticsImpl : public TypedStatistics<DType> {
   void ResetCounts() {
     this->statistics_.null_count = 0;
     this->statistics_.distinct_count = 0;
+    this->statistics_.nan_count = 0;
     this->num_values_ = 0;
   }
 
@@ -925,25 +1288,155 @@ class TypedStatisticsImpl : public TypedStatistics<DType> {
     this->has_distinct_count_ = false;
     // Null count calculation is cheap and enabled by default.
     this->has_null_count_ = true;
+    // NaN counts are collected alongside floating-point bounds and enabled by
+    // default.
+    if constexpr (std::same_as<DType, FLBAType>) {
+      if (logical_type_ != LogicalType::Type::FLOAT16) {
+        this->statistics_.nan_count.reset();
+      }
+    } else if constexpr (!IsOneOf<DType, FloatType, DoubleType>::value) {
+      this->statistics_.nan_count.reset();
+    }
+    // Without a comparator no values are inspected, so NaNs are not counted.
+    if (comparator_ == nullptr) this->statistics_.nan_count.reset();
   }
 
-  void SetMinMaxPair(std::pair<T, T> min_max) {
-    if (comparator_ == nullptr) return;
-    // CleanStatistic can return a nullopt in case of erroneous values, e.g. NaN
-    auto maybe_min_max = CleanStatistic(min_max, logical_type_);
-    if (!maybe_min_max) return;
+  template <ColumnOrder::type column_order, typename VisitValues>
+  void UpdateFloatingBoundsWithOrder(VisitValues&& visit_values, bool update_nan_count) {
+    using ArrowFloat = decltype(ToArrowFloat(std::declval<T>()));
 
-    auto min = maybe_min_max.value().first;
-    auto max = maybe_min_max.value().second;
-
-    if (!has_min_max_) {
-      has_min_max_ = true;
-      Copy(min, &min_, min_buffer_.get());
-      Copy(max, &max_, max_buffer_.get());
-    } else {
-      Copy(comparator_->Compare(min_, min) ? min_ : min, &min_, min_buffer_.get());
-      Copy(comparator_->Compare(max_, max) ? max : max_, &max_, max_buffer_.get());
+    FloatingValueSummary<ArrowFloat, column_order> summary;
+    std::invoke(std::forward<VisitValues>(visit_values),
+                [&](const auto& value) { summary.Add(value); });
+    if (!update_nan_count) {
+      statistics_.nan_count.reset();
+    } else if (statistics_.nan_count.has_value()) {
+      *statistics_.nan_count += summary.nan_count();
     }
+    const auto& bounds = summary.bounds();
+    if (bounds.has_value()) {
+      if constexpr (std::same_as<DType, FLBAType>) {
+        DCHECK(logical_type_ == LogicalType::Type::FLOAT16);
+        const auto min = bounds->first.ToLittleEndian();
+        const auto max = bounds->second.ToLittleEndian();
+        SetMinMaxPair({FLBA{min.data()}, FLBA{max.data()}});
+      } else {
+        SetMinMaxPair(bounds.value());
+      }
+    }
+  }
+
+  template <typename VisitValues>
+  void UpdateFloatingBounds(VisitValues&& visit_values, bool update_nan_count) {
+    if (descr_->column_order().get_order() == ColumnOrder::IEEE_754_TOTAL_ORDER) {
+      UpdateFloatingBoundsWithOrder<ColumnOrder::IEEE_754_TOTAL_ORDER>(
+          std::forward<VisitValues>(visit_values), update_nan_count);
+    } else {
+      DCHECK(descr_->can_use_min_max());
+      UpdateFloatingBoundsWithOrder<ColumnOrder::TYPE_DEFINED_ORDER>(
+          std::forward<VisitValues>(visit_values), update_nan_count);
+    }
+  }
+
+  bool TryUpdateFloatingBounds(const T* values, int64_t length, const uint8_t* valid_bits,
+                               int64_t valid_bits_offset) {
+    if constexpr (IsOneOf<DType, FloatType, DoubleType, FLBAType>::value) {
+      if (std::same_as<DType, FLBAType> && logical_type_ != LogicalType::Type::FLOAT16) {
+        return false;
+      }
+      if constexpr (!std::same_as<DType, FLBAType>) {
+        if (descr_->column_order().get_order() == ColumnOrder::IEEE_754_TOTAL_ORDER) {
+          int64_t nan_count = 0;
+          auto bounds =
+              TotalOrderBounds(values, length, valid_bits, valid_bits_offset, &nan_count);
+          if (statistics_.nan_count.has_value()) {
+            *statistics_.nan_count += nan_count;
+          }
+          if (bounds.has_value()) {
+            SetMinMaxPair(*bounds);
+          }
+          return true;
+        }
+      }
+      UpdateFloatingBounds(
+          [&](auto&& visit) {
+            ::arrow::internal::VisitSetBitRunsVoid(
+                valid_bits, valid_bits_offset, length,
+                [&](int64_t position, int64_t run_length) {
+                  for (int64_t i = 0; i < run_length; ++i) {
+                    visit(ToArrowFloat(SafeLoad(values + position + i)));
+                  }
+                });
+          },
+          /*update_nan_count=*/true);
+      return true;
+    }
+    return false;
+  }
+
+  template <typename ArrowType, typename Convert>
+    requires(::arrow::is_floating_type<ArrowType>::value ||
+             std::same_as<ArrowType, ::arrow::FixedSizeBinaryType>)
+  void UpdateFloatingArray(const ::arrow::Array& values, bool update_counts,
+                           Convert convert) {
+    DCHECK_EQ(values.type_id(), ArrowType::type_id);
+    UpdateFloatingBounds(
+        [&](auto&& visit) {
+          ::arrow::VisitArraySpanInline<ArrowType>(
+              *values.data(), [&](auto value) { visit(convert(value)); }, [] {});
+        },
+        update_counts);
+  }
+
+  void UpdateArrayBounds(const ::arrow::Array& values, bool update_counts);
+
+  void SetMinMaxPair(std::pair<T, T> min_max) {
+    if (comparator_ == nullptr) {
+      return;
+    }
+    if constexpr (IsOneOf<DType, FloatType, DoubleType, FLBAType>::value) {
+      if (descr_->column_order().get_order() == ColumnOrder::IEEE_754_TOTAL_ORDER) {
+        DCHECK((!std::same_as<DType, FLBAType>) ||
+               logical_type_ == LogicalType::Type::FLOAT16);
+        // Ignore caller input that is not a valid pair of bounds: a missing
+        // FLOAT16 value, a NaN with a non-NaN, or a max below the min.
+        if constexpr (std::same_as<DType, FLBAType>) {
+          if (min_max.first.ptr == nullptr || min_max.second.ptr == nullptr) {
+            return;
+          }
+        }
+        const auto min = ToArrowFloat(min_max.first);
+        const auto max = ToArrowFloat(min_max.second);
+        if (IsNaNValue(min) != IsNaNValue(max) ||
+            std::is_lt(TotalOrderCompare(max, min))) {
+          return;
+        }
+        std::optional<std::pair<T, T>> bounds;
+        if (has_min_max_) {
+          bounds.emplace(min_, max_);
+        }
+        if (MergeTotalOrderBounds(bounds, min_max.first, min_max.second)) {
+          StoreMinMax(*bounds);
+        }
+        return;
+      }
+    }
+    auto bounds = CleanStatistic(min_max, logical_type_);
+    if (!bounds) {
+      return;
+    }
+    auto& [min, max] = *bounds;
+    if (has_min_max_) {
+      min = comparator_->Compare(min_, min) ? min_ : min;
+      max = comparator_->Compare(max_, max) ? max : max_;
+    }
+    StoreMinMax(*bounds);
+  }
+
+  void StoreMinMax(const std::pair<T, T>& bounds) {
+    Copy(bounds.first, &min_, min_buffer_.get());
+    Copy(bounds.second, &max_, max_buffer_.get());
+    has_min_max_ = true;
     statistics_.is_min_value_exact = true;
     statistics_.is_max_value_exact = true;
   }
@@ -960,6 +1453,14 @@ inline bool TypedStatisticsImpl<FLBAType>::MinMaxEqual(
 template <typename DType>
 bool TypedStatisticsImpl<DType>::MinMaxEqual(
     const TypedStatisticsImpl<DType>& other) const {
+  if constexpr (IsOneOf<T, float, double>::value) {
+    if (descr_->column_order().get_order() == ColumnOrder::IEEE_754_TOTAL_ORDER) {
+      DCHECK_EQ(other.descr_->column_order().get_order(),
+                ColumnOrder::IEEE_754_TOTAL_ORDER);
+      return std::is_eq(TotalOrderCompare(min_, other.min_)) &&
+             std::is_eq(TotalOrderCompare(max_, other.max_));
+    }
+  }
   return min_ == other.min_ && max_ == other.max_;
 }
 
@@ -983,6 +1484,46 @@ inline void TypedStatisticsImpl<ByteArrayType>::Copy(const ByteArray& src, ByteA
 }
 
 template <typename DType>
+void TypedStatisticsImpl<DType>::UpdateArrayBounds(const ::arrow::Array& values,
+                                                   bool /*update_counts*/) {
+  SetMinMaxPair(comparator_->GetMinMax(values));
+}
+
+template <>
+void TypedStatisticsImpl<FloatType>::UpdateArrayBounds(const ::arrow::Array& values,
+                                                       bool update_counts) {
+  UpdateFloatingArray<::arrow::FloatType>(values, update_counts, std::identity{});
+}
+
+template <>
+void TypedStatisticsImpl<DoubleType>::UpdateArrayBounds(const ::arrow::Array& values,
+                                                        bool update_counts) {
+  UpdateFloatingArray<::arrow::DoubleType>(values, update_counts, std::identity{});
+}
+
+template <>
+void TypedStatisticsImpl<FLBAType>::UpdateArrayBounds(const ::arrow::Array& values,
+                                                      bool update_counts) {
+  if (logical_type_ != LogicalType::Type::FLOAT16) {
+    SetMinMaxPair(comparator_->GetMinMax(values));
+    return;
+  }
+  if (values.type_id() == ::arrow::Type::FIXED_SIZE_BINARY) {
+    const int32_t width = values.type()->byte_width();
+    if (width != descr_->type_length()) {
+      throw ParquetException("Unexpected fixed-size binary width: ", width, ", expected ",
+                             descr_->type_length());
+    }
+    return UpdateFloatingArray<::arrow::FixedSizeBinaryType>(
+        values, update_counts, [](std::string_view bytes) {
+          return Float16::FromLittleEndian(
+              reinterpret_cast<const uint8_t*>(bytes.data()));
+        });
+  }
+  UpdateFloatingArray<::arrow::HalfFloatType>(values, update_counts, Float16::FromBits);
+}
+
+template <typename DType>
 void TypedStatisticsImpl<DType>::Update(const T* values, int64_t num_values,
                                         int64_t null_count) {
   DCHECK_GE(num_values, 0);
@@ -992,7 +1533,10 @@ void TypedStatisticsImpl<DType>::Update(const T* values, int64_t num_values,
   IncrementNumValues(num_values);
 
   if (num_values == 0 || comparator_ == nullptr) return;
-  SetMinMaxPair(comparator_->GetMinMax(values, num_values));
+  if (!TryUpdateFloatingBounds(values, num_values, /*valid_bits=*/nullptr,
+                               /*valid_bits_offset=*/0)) {
+    SetMinMaxPair(comparator_->GetMinMax(values, num_values));
+  }
 }
 
 template <typename DType>
@@ -1007,8 +1551,11 @@ void TypedStatisticsImpl<DType>::UpdateSpaced(const T* values, const uint8_t* va
   IncrementNumValues(num_values);
 
   if (num_values == 0 || comparator_ == nullptr) return;
-  SetMinMaxPair(comparator_->GetMinMaxSpaced(values, num_spaced_values, valid_bits,
-                                             valid_bits_offset));
+  if (!TryUpdateFloatingBounds(values, num_spaced_values, valid_bits,
+                               valid_bits_offset)) {
+    SetMinMaxPair(comparator_->GetMinMaxSpaced(values, num_spaced_values, valid_bits,
+                                               valid_bits_offset));
+  }
 }
 
 template <typename DType>
@@ -1098,6 +1645,25 @@ std::shared_ptr<Comparator> DoMakeComparator(Type::type physical_type,
   return nullptr;
 }
 
+std::shared_ptr<Comparator> DoMakeTotalOrderComparator(
+    Type::type physical_type, LogicalType::Type::type logical_type) {
+  switch (physical_type) {
+    case Type::FLOAT:
+      return std::make_shared<TotalOrderComparatorImpl<FloatType>>();
+    case Type::DOUBLE:
+      return std::make_shared<TotalOrderComparatorImpl<DoubleType>>();
+    case Type::FIXED_LEN_BYTE_ARRAY:
+      if (logical_type == LogicalType::Type::FLOAT16) {
+        return std::make_shared<TotalOrderComparatorImpl<Float16LogicalType>>();
+      }
+      break;
+    default:
+      break;
+  }
+  throw ParquetException(
+      "Total order comparison is only supported for floating-point types");
+}
+
 }  // namespace
 
 // ----------------------------------------------------------------------
@@ -1111,6 +1677,12 @@ std::shared_ptr<Comparator> Comparator::Make(Type::type physical_type,
 }
 
 std::shared_ptr<Comparator> Comparator::Make(const ColumnDescriptor* descr) {
+  if (!descr->can_use_min_max()) {
+    throw ParquetException("Column order does not define a supported comparison");
+  }
+  if (descr->column_order().get_order() == ColumnOrder::IEEE_754_TOTAL_ORDER) {
+    return DoMakeTotalOrderComparator(descr->physical_type(), LogicalTypeId(descr));
+  }
   return DoMakeComparator(descr->physical_type(), LogicalTypeId(descr),
                           descr->sort_order(), descr->type_length());
 }
@@ -1172,7 +1744,8 @@ std::shared_ptr<Statistics> Statistics::Make(const ColumnDescriptor* descr,
               encoded_stats->null_count, encoded_stats->distinct_count,
               encoded_stats->has_min && encoded_stats->has_max,
               encoded_stats->has_null_count, encoded_stats->has_distinct_count,
-              encoded_stats->is_min_value_exact, encoded_stats->is_max_value_exact, pool);
+              encoded_stats->is_min_value_exact, encoded_stats->is_max_value_exact, pool,
+              encoded_stats->nan_count);
 }
 
 std::shared_ptr<Statistics> Statistics::Make(const ColumnDescriptor* descr,
@@ -1193,15 +1766,16 @@ std::shared_ptr<Statistics> Statistics::Make(
     const std::string& encoded_max, int64_t num_values, int64_t null_count,
     int64_t distinct_count, bool has_min_max, bool has_null_count,
     bool has_distinct_count, std::optional<bool> is_min_value_exact,
-    std::optional<bool> is_max_value_exact, ::arrow::MemoryPool* pool) {
-  return VisitType(descr->physical_type(),
-                   [&](auto* type) -> std::shared_ptr<Statistics> {
-                     using DType = std::decay_t<decltype(*type)>;
-                     return std::make_shared<TypedStatisticsImpl<DType>>(
-                         descr, encoded_min, encoded_max, num_values, null_count,
-                         distinct_count, has_min_max, has_null_count, has_distinct_count,
-                         is_min_value_exact, is_max_value_exact, pool);
-                   });
+    std::optional<bool> is_max_value_exact, ::arrow::MemoryPool* pool,
+    std::optional<int64_t> nan_count) {
+  return VisitType(
+      descr->physical_type(), [&](auto* type) -> std::shared_ptr<Statistics> {
+        using DType = std::decay_t<decltype(*type)>;
+        return std::make_shared<TypedStatisticsImpl<DType>>(
+            descr, encoded_min, encoded_max, num_values, null_count, distinct_count,
+            nan_count, has_min_max, has_null_count, has_distinct_count,
+            is_min_value_exact, is_max_value_exact, pool);
+      });
 }
 
 }  // namespace parquet

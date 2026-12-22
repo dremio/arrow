@@ -15,18 +15,32 @@
 // specific language governing permissions and limitations
 // under the License.
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
+#include <concepts>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <deque>
+#include <functional>
+#include <iomanip>
 #include <limits>
 #include <memory>
+#include <optional>
+#include <random>
+#include <span>
+#include <sstream>
+#include <string>
+#include <type_traits>
 #include <vector>
 
 #include "arrow/array.h"
+#include "arrow/array/builder_primitive.h"
 #include "arrow/buffer.h"
 #include "arrow/memory_pool.h"
 #include "arrow/testing/builder.h"
@@ -43,9 +57,11 @@
 #include "parquet/column_writer.h"
 #include "parquet/file_reader.h"
 #include "parquet/file_writer.h"
+#include "parquet/page_index.h"
 #include "parquet/platform.h"
 #include "parquet/schema.h"
 #include "parquet/statistics.h"
+#include "parquet/statistics_internal.h"
 #include "parquet/test_util.h"
 #include "parquet/thrift_internal.h"
 #include "parquet/types.h"
@@ -366,6 +382,81 @@ TEST(Comparison, UnknownSortOrder) {
   ASSERT_THROW(Comparator::Make(&descr), ParquetException);
 }
 
+TEST(Comparison, FloatingPointTotalOrder) {
+  // The bit patterns are in IEEE 754 total order, so the indices give the
+  // expected comparison result. The numbers in parentheses are NaN payloads.
+  auto check = [](const auto& ordered_bits, auto from_bits) {
+    for (size_t i = 0; i < ordered_bits.size(); ++i) {
+      for (size_t j = 0; j < ordered_bits.size(); ++j) {
+        EXPECT_EQ(internal::TotalOrderCompare(from_bits(ordered_bits[i]),
+                                              from_bits(ordered_bits[j])),
+                  i <=> j)
+            << "comparing bit patterns " << ordered_bits[i] << " and " << ordered_bits[j];
+      }
+    }
+  };
+
+  // FLOAT16: -qNaN(2), -qNaN(1), -sNaN(1), -inf, -1, -0,
+  //          +0, +1, +inf, +sNaN(1), +qNaN(1), +qNaN(2).
+  check(std::array<uint16_t, 12>{0xfe02, 0xfe01, 0xfc01, 0xfc00, 0xbc00, 0x8000, 0x0000,
+                                 0x3c00, 0x7c00, 0x7c01, 0x7e01, 0x7e02},
+        Float16::FromBits);
+
+  // FLOAT: -qNaN(2), -qNaN(1), -sNaN(1), -inf, -1, -0,
+  //        +0, +1, +inf, +sNaN(1), +qNaN(1), +qNaN(2).
+  check(std::array<uint32_t, 12>{0xffc00002, 0xffc00001, 0xff800001, 0xff800000,
+                                 0xbf800000, 0x80000000, 0x00000000, 0x3f800000,
+                                 0x7f800000, 0x7f800001, 0x7fc00001, 0x7fc00002},
+        SafeCopy<float, uint32_t>);
+
+  // DOUBLE: -qNaN(2), -qNaN(1), -sNaN(1), -inf, -1, -0,
+  //         +0, +1, +inf, +sNaN(1), +qNaN(1), +qNaN(2).
+  check(
+      std::array<uint64_t, 12>{
+          0xfff8000000000002, 0xfff8000000000001, 0xfff0000000000001, 0xfff0000000000000,
+          0xbff0000000000000, 0x8000000000000000, 0x0000000000000000, 0x3ff0000000000000,
+          0x7ff0000000000000, 0x7ff0000000000001, 0x7ff8000000000001, 0x7ff8000000000002},
+      SafeCopy<double, uint64_t>);
+}
+
+TEST(Comparison, TotalOrderKeyFollowsSpecOrder) {
+  // The bit patterns are written out in IEEE 754 total order, as the
+  // specification defines it, independently of TotalOrderKey: -NaN with the larger
+  // payload first, the zeros by sign, +NaN with the larger payload last.
+  auto check = [](const auto& ordered_bits, auto key_of) {
+    for (size_t i = 0; i < ordered_bits.size(); ++i) {
+      for (size_t j = 0; j < ordered_bits.size(); ++j) {
+        const auto key_i = key_of(ordered_bits[i]);
+        const auto key_j = key_of(ordered_bits[j]);
+        EXPECT_EQ(i < j, key_i < key_j) << std::hex << "bit patterns " << ordered_bits[i]
+                                        << " and " << ordered_bits[j];
+        EXPECT_EQ(ordered_bits[i] == ordered_bits[j], key_i == key_j)
+            << std::hex << "bit patterns " << ordered_bits[i] << " and "
+            << ordered_bits[j];
+      }
+    }
+  };
+  // FLOAT: -qNaN(2), -qNaN(1), -inf, -max, -1, -min subnormal, -0, +0,
+  //        +min subnormal, +1, +max, +inf, +qNaN(1), +qNaN(2).
+  check(
+      std::array<uint32_t, 14>{0xffc00002, 0xffc00001, 0xff800000, 0xff7fffff, 0xbf800000,
+                               0x80000001, 0x80000000, 0x00000000, 0x00000001, 0x3f800000,
+                               0x7f7fffff, 0x7f800000, 0x7fc00001, 0x7fc00002},
+      [](uint32_t bits) {
+        return internal::TotalOrderKey<int32_t>(SafeCopy<float>(bits));
+      });
+  // DOUBLE, in the same order.
+  check(
+      std::array<uint64_t, 14>{0xfff8000000000002, 0xfff8000000000001, 0xfff0000000000000,
+                               0xffefffffffffffff, 0xbff0000000000000, 0x8000000000000001,
+                               0x8000000000000000, 0x0000000000000000, 0x0000000000000001,
+                               0x3ff0000000000000, 0x7fefffffffffffff, 0x7ff0000000000000,
+                               0x7ff8000000000001, 0x7ff8000000000002},
+      [](uint64_t bits) {
+        return internal::TotalOrderKey<int64_t>(SafeCopy<double>(bits));
+      });
+}
+
 // ----------------------------------------------------------------------
 
 template <typename TestType>
@@ -405,7 +496,9 @@ class TestStatistics : public PrimitiveTypedTest<TestType> {
     auto statistics4 = MakeStatistics<TestType>(
         this->schema_.Column(0), encoded_min, encoded_max, this->values_.size(),
         /*null_count=*/0, /*distinct_count=*/0,
-        /*has_min_max=*/true, /*has_null_count=*/true, /*has_distinct_count=*/true);
+        /*has_min_max=*/true, /*has_null_count=*/true,
+        /*has_distinct_count=*/true, /*is_min_value_exact=*/std::nullopt,
+        /*is_max_value_exact=*/std::nullopt);
     ASSERT_EQ(encoded_min, statistics2->EncodeMin());
     ASSERT_EQ(encoded_max, statistics2->EncodeMax());
     ASSERT_EQ(statistics1->min(), statistics2->min());
@@ -639,8 +732,9 @@ void TestStatistics<ByteArrayType>::TestMinMaxEncode() {
   auto statistics2 = MakeStatistics<ByteArrayType>(
       this->schema_.Column(0), encoded_min, encoded_max, this->values_.size(),
       /*null_count=*/0,
-      /*distinct_count=*/0, /*has_min_max=*/true, /*has_null_count=*/true,
-      /*has_distinct_count=*/true, /*is_min_value_exact=*/true,
+      /*distinct_count=*/0, /*has_min_max=*/true,
+      /*has_null_count=*/true, /*has_distinct_count=*/true,
+      /*is_min_value_exact=*/true,
       /*is_max_value_exact=*/true);
 
   ASSERT_EQ(encoded_min, statistics2->EncodeMin());
@@ -1358,7 +1452,7 @@ static std::string EncodeValue(const FLBA& val, int length = sizeof(uint16_t)) {
 
 template <typename Stats, typename Array, typename T = typename Array::value_type>
 void AssertMinMaxAre(Stats stats, const Array& values, T expected_min, T expected_max) {
-  stats->Update(values.data(), values.size(), 0);
+  stats->Update(values, 0);
   ASSERT_TRUE(stats->HasMinMax());
   EXPECT_EQ(stats->EncodeMin(), EncodeValue(expected_min));
   EXPECT_EQ(stats->EncodeMax(), EncodeValue(expected_max));
@@ -1366,14 +1460,18 @@ void AssertMinMaxAre(Stats stats, const Array& values, T expected_min, T expecte
   EXPECT_EQ(stats->is_max_value_exact(), std::make_optional(true));
 }
 
+template <typename Stats, typename Array>
+void UpdateSpaced(const Stats& stats, const Array& values, const uint8_t* valid_bitmap) {
+  const auto length = static_cast<int64_t>(values.size());
+  const auto non_null_count = ::arrow::internal::CountSetBits(valid_bitmap, 0, length);
+  stats->UpdateSpaced(values.data(), valid_bitmap, 0, length, non_null_count,
+                      length - non_null_count);
+}
+
 template <typename Stats, typename Array, typename T = typename Stats::T>
 void AssertMinMaxAre(Stats stats, const Array& values, const uint8_t* valid_bitmap,
                      T expected_min, T expected_max) {
-  auto n_values = values.size();
-  auto null_count = ::arrow::internal::CountSetBits(valid_bitmap, n_values, 0);
-  auto non_null_count = n_values - null_count;
-  stats->UpdateSpaced(values.data(), valid_bitmap, 0, non_null_count + null_count,
-                      non_null_count, null_count);
+  UpdateSpaced(stats, values, valid_bitmap);
   ASSERT_TRUE(stats->HasMinMax());
   EXPECT_EQ(stats->EncodeMin(), EncodeValue(expected_min));
   EXPECT_EQ(stats->EncodeMax(), EncodeValue(expected_max));
@@ -1383,7 +1481,7 @@ void AssertMinMaxAre(Stats stats, const Array& values, const uint8_t* valid_bitm
 
 template <typename Stats, typename Array>
 void AssertUnsetMinMax(Stats stats, const Array& values) {
-  stats->Update(values.data(), values.size(), 0);
+  stats->Update(values, 0);
   ASSERT_FALSE(stats->HasMinMax());
   ASSERT_FALSE(stats->is_min_value_exact().has_value());
   ASSERT_FALSE(stats->is_max_value_exact().has_value());
@@ -1391,11 +1489,7 @@ void AssertUnsetMinMax(Stats stats, const Array& values) {
 
 template <typename Stats, typename Array>
 void AssertUnsetMinMax(Stats stats, const Array& values, const uint8_t* valid_bitmap) {
-  auto n_values = values.size();
-  auto null_count = ::arrow::internal::CountSetBits(valid_bitmap, n_values, 0);
-  auto non_null_count = n_values - null_count;
-  stats->UpdateSpaced(values.data(), valid_bitmap, 0, non_null_count + null_count,
-                      non_null_count, null_count);
+  UpdateSpaced(stats, values, valid_bitmap);
   ASSERT_FALSE(stats->HasMinMax());
   ASSERT_FALSE(stats->is_min_value_exact().has_value());
   ASSERT_FALSE(stats->is_max_value_exact().has_value());
@@ -1465,64 +1559,150 @@ void CheckExtrema() {
 TEST(TestStatistic, Int32Extrema) { CheckExtrema<Int32Type>(); }
 TEST(TestStatistic, Int64Extrema) { CheckExtrema<Int64Type>(); }
 
-template <typename T>
-class TestFloatStatistics : public ::testing::Test {
+template <typename DType>
+class FloatValueFactory {
  public:
-  using ParquetType = typename RebindLogical<T>::ParquetType;
+  using ParquetType = typename RebindLogical<DType>::ParquetType;
   using c_type = typename ParquetType::c_type;
 
-  void Init();
+  template <typename T>
+  c_type MakeValue(T value) {
+    if constexpr (std::is_same_v<DType, Float16LogicalType>) {
+      auto f16 = Float16::FromFloat(static_cast<float>(value));
+      auto& bytes = storage_.emplace_back();
+      f16.ToLittleEndian(bytes.data());
+      return FLBA{bytes.data()};
+    } else {
+      return static_cast<c_type>(value);
+    }
+  }
+
+  FLBA FromBits(uint16_t bits)
+    requires(std::same_as<DType, Float16LogicalType>)
+  {
+    auto f16 = Float16::FromBits(bits);
+    auto& bytes = storage_.emplace_back();
+    f16.ToLittleEndian(bytes.data());
+    return FLBA{bytes.data()};
+  }
+
+  c_type PosZero() { return MakeValue(0.0); }
+  c_type NegZero() { return MakeValue(-0.0); }
+  c_type PosInf() { return MakeValue(std::numeric_limits<double>::infinity()); }
+  c_type NegInf() { return MakeValue(-std::numeric_limits<double>::infinity()); }
+  c_type NaN() { return MakeValue(std::numeric_limits<double>::quiet_NaN()); }
+
+  static bool Signbit(c_type value) {
+    if constexpr (std::is_same_v<DType, Float16LogicalType>) {
+      return Float16::FromLittleEndian(value.ptr).signbit();
+    } else {
+      return std::signbit(value);
+    }
+  }
+
+  static bool IsNaN(c_type value) {
+    if constexpr (std::is_same_v<DType, Float16LogicalType>) {
+      return Float16::FromLittleEndian(value.ptr).is_nan();
+    } else {
+      return std::isnan(value);
+    }
+  }
+
+ private:
+  // FLBA values point into this storage. deque keeps element addresses stable when
+  // values are appended.
+  std::deque<std::array<uint8_t, 2>> storage_;
+};
+
+template <typename T, ColumnOrder::type Order>
+struct FloatStatisticsTestParam {
+  using DType = T;
+  static constexpr ColumnOrder::type order = Order;
+};
+
+template <typename Param>
+class TestFloatStatistics : public ::testing::Test {
+ public:
+  using DType = typename Param::DType;
+  using ParquetType = typename RebindLogical<DType>::ParquetType;
+  using c_type = typename ParquetType::c_type;
+  static constexpr ColumnOrder::type order = Param::order;
+  static_assert(order == ColumnOrder::TYPE_DEFINED_ORDER ||
+                order == ColumnOrder::IEEE_754_TOTAL_ORDER);
+
   void SetUp() override {
-    this->Init();
+    positive_zero_ = factory_.PosZero();
+    negative_zero_ = factory_.NegZero();
     ASSERT_NE(EncodeValue(negative_zero_), EncodeValue(positive_zero_));
   }
 
-  bool signbit(c_type val);
-  void CheckEq(const c_type& l, const c_type& r);
-  NodePtr MakeNode(const std::string& name, Repetition::type rep);
+  void CheckEq(c_type left, c_type right) {
+    if constexpr (std::is_same_v<DType, Float16LogicalType>) {
+      ASSERT_EQ(Float16::FromLittleEndian(left.ptr),
+                Float16::FromLittleEndian(right.ptr));
+    } else {
+      ASSERT_EQ(left, right);
+    }
+  }
+  static NodePtr MakeNode(const std::string& name, Repetition::type rep);
 
   template <typename Stats, typename Values>
-  void CheckMinMaxZeroesSign(Stats stats, const Values& values) {
-    stats->Update(values.data(), values.size(), /*null_count=*/0);
+  void CheckMinMaxZeroesSign(Stats stats, const Values& values, c_type expected_min,
+                             c_type expected_max) {
+    stats->Update(values, /*null_count=*/0);
     ASSERT_TRUE(stats->HasMinMax());
 
-    this->CheckEq(stats->min(), positive_zero_);
-    ASSERT_TRUE(this->signbit(stats->min()));
-    ASSERT_EQ(stats->EncodeMin(), EncodeValue(negative_zero_));
+    this->CheckEq(stats->min(), expected_min);
+    ASSERT_EQ(factory_.Signbit(stats->min()), factory_.Signbit(expected_min));
+    ASSERT_EQ(stats->EncodeMin(), EncodeValue(expected_min));
 
-    this->CheckEq(stats->max(), positive_zero_);
-    ASSERT_FALSE(this->signbit(stats->max()));
-    ASSERT_EQ(stats->EncodeMax(), EncodeValue(positive_zero_));
+    this->CheckEq(stats->max(), expected_max);
+    ASSERT_EQ(factory_.Signbit(stats->max()), factory_.Signbit(expected_max));
+    ASSERT_EQ(stats->EncodeMax(), EncodeValue(expected_max));
+  }
+
+  template <typename Stats, typename Values>
+  void AssertAllNaNMinMax(Stats stats, const Values& values) {
+    stats->Update(values, /*null_count=*/0);
+    ASSERT_TRUE(stats->HasMinMax());
+    ASSERT_TRUE(factory_.IsNaN(stats->min()));
+    ASSERT_TRUE(factory_.IsNaN(stats->max()));
+    ASSERT_EQ(stats->is_min_value_exact(), true);
+    ASSERT_EQ(stats->is_max_value_exact(), true);
+  }
+
+  template <typename Stats, typename Values>
+  void AssertAllNaNMinMax(Stats stats, const Values& values,
+                          const uint8_t* valid_bitmap) {
+    UpdateSpaced(stats, values, valid_bitmap);
+    ASSERT_TRUE(stats->HasMinMax());
+    ASSERT_TRUE(factory_.IsNaN(stats->min()));
+    ASSERT_TRUE(factory_.IsNaN(stats->max()));
+    ASSERT_EQ(stats->is_min_value_exact(), true);
+    ASSERT_EQ(stats->is_max_value_exact(), true);
   }
 
   // ARROW-5562: Ensure that -0.0f and 0.0f values are properly handled like in
   // parquet-mr
   void TestNegativeZeroes() {
-    NodePtr node = this->MakeNode("f", Repetition::OPTIONAL);
+    NodePtr node = MakeNode("f", Repetition::OPTIONAL);
     ColumnDescriptor descr(node, 1, 1);
-
-    {
-      std::array<c_type, 2> values{negative_zero_, positive_zero_};
+    auto check = [&](const std::array<c_type, 2>& values, c_type expected_min,
+                     c_type expected_max) {
       auto stats = MakeStatistics<ParquetType>(&descr);
-      CheckMinMaxZeroesSign(stats, values);
-    }
+      CheckMinMaxZeroesSign(stats, values, expected_min, expected_max);
+    };
 
-    {
-      std::array<c_type, 2> values{positive_zero_, negative_zero_};
-      auto stats = MakeStatistics<ParquetType>(&descr);
-      CheckMinMaxZeroesSign(stats, values);
-    }
-
-    {
-      std::array<c_type, 2> values{negative_zero_, negative_zero_};
-      auto stats = MakeStatistics<ParquetType>(&descr);
-      CheckMinMaxZeroesSign(stats, values);
-    }
-
-    {
-      std::array<c_type, 2> values{positive_zero_, positive_zero_};
-      auto stats = MakeStatistics<ParquetType>(&descr);
-      CheckMinMaxZeroesSign(stats, values);
+    check({negative_zero_, positive_zero_}, negative_zero_, positive_zero_);
+    check({positive_zero_, negative_zero_}, negative_zero_, positive_zero_);
+    if constexpr (order == ColumnOrder::TYPE_DEFINED_ORDER) {
+      // Type-defined order normalizes min to -0 and max to +0.
+      check({negative_zero_, negative_zero_}, negative_zero_, positive_zero_);
+      check({positive_zero_, positive_zero_}, negative_zero_, positive_zero_);
+    } else {
+      // IEEE total order preserves signed zeros.
+      check({negative_zero_, negative_zero_}, negative_zero_, negative_zero_);
+      check({positive_zero_, positive_zero_}, positive_zero_, positive_zero_);
     }
   }
 
@@ -1532,195 +1712,175 @@ class TestFloatStatistics : public ::testing::Test {
                  const Values& other_nans, c_type min, c_type max, uint8_t valid_bitmap,
                  uint8_t valid_bitmap_no_nans) {
     auto some_nan_stats = MakeStatistics<ParquetType>(descr);
-    // Ingesting only nans should not yield valid min max
-    AssertUnsetMinMax(some_nan_stats, all_nans);
+    if constexpr (order == ColumnOrder::IEEE_754_TOTAL_ORDER) {
+      // Ingesting only NaNs yields NaN min/max bounds under total order.
+      AssertAllNaNMinMax(some_nan_stats, all_nans);
+    } else {
+      // Ingesting only NaNs does not yield valid min/max under type-defined order.
+      AssertUnsetMinMax(some_nan_stats, all_nans);
+    }
+    ASSERT_EQ(static_cast<int64_t>(all_nans.size()), some_nan_stats->nan_count());
     // Ingesting a mix of NaNs and non-NaNs should yield a valid min max.
     AssertMinMaxAre(some_nan_stats, some_nans, min, max);
+    ASSERT_EQ(static_cast<int64_t>(all_nans.size() + 3), some_nan_stats->nan_count());
     // Ingesting only nans after a valid min/max, should have no effect
     AssertMinMaxAre(some_nan_stats, all_nans, min, max);
+    ASSERT_EQ(static_cast<int64_t>(all_nans.size() * 2 + 3), some_nan_stats->nan_count());
 
     some_nan_stats = MakeStatistics<ParquetType>(descr);
-    AssertUnsetMinMax(some_nan_stats, all_nans, &valid_bitmap);
+    if constexpr (order == ColumnOrder::IEEE_754_TOTAL_ORDER) {
+      AssertAllNaNMinMax(some_nan_stats, all_nans, &valid_bitmap);
+    } else {
+      AssertUnsetMinMax(some_nan_stats, all_nans, &valid_bitmap);
+    }
+    const int64_t valid_count = std::popcount(valid_bitmap);
+    ASSERT_EQ(valid_count, some_nan_stats->nan_count());
+    ASSERT_EQ(valid_count, some_nan_stats->num_values());
+    ASSERT_EQ(static_cast<int64_t>(all_nans.size()) - valid_count,
+              some_nan_stats->null_count());
     // NaNs should not pollute min max when excluded via null bitmap.
     AssertMinMaxAre(some_nan_stats, some_nans, &valid_bitmap_no_nans, min, max);
     // Ingesting NaNs with a null bitmap should not change the result.
     AssertMinMaxAre(some_nan_stats, some_nans, &valid_bitmap, min, max);
+    ASSERT_EQ(valid_count + 2, some_nan_stats->nan_count());
 
     // An array that doesn't start with NaN
     auto other_stats = MakeStatistics<ParquetType>(descr);
     AssertMinMaxAre(other_stats, other_nans, min, max);
+
+    auto missing_nan_count = MakeStatistics<ParquetType>(
+        descr, /*encoded_min=*/{}, /*encoded_max=*/{}, /*num_values=*/0,
+        /*null_count=*/0, /*distinct_count=*/0,
+        /*has_min_max=*/false, /*has_null_count=*/true,
+        /*has_distinct_count=*/false, /*is_min_value_exact=*/std::nullopt,
+        /*is_max_value_exact=*/std::nullopt);
+    AssertMinMaxAre(missing_nan_count, some_nans, min, max);
+    ASSERT_FALSE(missing_nan_count->nan_count().has_value());
+    some_nan_stats->Merge(*missing_nan_count);
+    ASSERT_FALSE(some_nan_stats->nan_count().has_value());
+
+    auto missing_spaced_nan_count = MakeStatistics<ParquetType>(
+        descr, /*encoded_min=*/{}, /*encoded_max=*/{}, /*num_values=*/0,
+        /*null_count=*/0, /*distinct_count=*/0,
+        /*has_min_max=*/false, /*has_null_count=*/true,
+        /*has_distinct_count=*/false, /*is_min_value_exact=*/std::nullopt,
+        /*is_max_value_exact=*/std::nullopt);
+    AssertMinMaxAre(missing_spaced_nan_count, some_nans, &valid_bitmap_no_nans, min, max);
+    ASSERT_FALSE(missing_spaced_nan_count->nan_count().has_value());
   }
 
   void TestNaNs();
   void TestInfinities();
 
  protected:
-  std::vector<uint8_t> data_buf_;
+  FloatValueFactory<DType> factory_;
   c_type positive_zero_;
   c_type negative_zero_;
 };
 
-template <typename T>
-void TestFloatStatistics<T>::Init() {
-  positive_zero_ = c_type{};
-  negative_zero_ = -positive_zero_;
-}
-template <>
-void TestFloatStatistics<Float16LogicalType>::Init() {
-  data_buf_.resize(4);
-  (+Float16(0)).ToLittleEndian(&data_buf_[0]);
-  positive_zero_ = FLBA{&data_buf_[0]};
-  (-Float16(0)).ToLittleEndian(&data_buf_[2]);
-  negative_zero_ = FLBA{&data_buf_[2]};
-}
-
-template <typename T>
-NodePtr TestFloatStatistics<T>::MakeNode(const std::string& name, Repetition::type rep) {
-  return PrimitiveNode::Make(name, rep, ParquetType::type_num);
-}
-template <>
-NodePtr TestFloatStatistics<Float16LogicalType>::MakeNode(const std::string& name,
-                                                          Repetition::type rep) {
-  return PrimitiveNode::Make(name, rep, LogicalType::Float16(),
-                             Type::FIXED_LEN_BYTE_ARRAY, 2);
+template <typename Param>
+NodePtr TestFloatStatistics<Param>::MakeNode(const std::string& name,
+                                             Repetition::type rep) {
+  NodePtr node;
+  if constexpr (std::is_same_v<DType, Float16LogicalType>) {
+    node = PrimitiveNode::Make(name, rep, LogicalType::Float16(),
+                               Type::FIXED_LEN_BYTE_ARRAY, 2);
+  } else {
+    node = PrimitiveNode::Make(name, rep, ParquetType::type_num);
+  }
+  std::static_pointer_cast<PrimitiveNode>(node)->SetColumnOrder(ColumnOrder(order));
+  return node;
 }
 
-template <typename T>
-void TestFloatStatistics<T>::CheckEq(const c_type& l, const c_type& r) {
-  ASSERT_EQ(l, r);
-}
-template <>
-void TestFloatStatistics<Float16LogicalType>::CheckEq(const c_type& a, const c_type& b) {
-  auto l = Float16::FromLittleEndian(a.ptr);
-  auto r = Float16::FromLittleEndian(b.ptr);
-  ASSERT_EQ(l, r);
-}
-
-template <typename T>
-bool TestFloatStatistics<T>::signbit(c_type val) {
-  return std::signbit(val);
-}
-template <>
-bool TestFloatStatistics<Float16LogicalType>::signbit(c_type val) {
-  return Float16::FromLittleEndian(val.ptr).signbit();
-}
-
-template <typename T>
-void TestFloatStatistics<T>::TestNaNs() {
+template <typename Param>
+void TestFloatStatistics<Param>::TestNaNs() {
   constexpr int kNumValues = 8;
   NodePtr node = this->MakeNode("f", Repetition::OPTIONAL);
   ColumnDescriptor descr(node, 1, 1);
 
-  constexpr c_type nan = std::numeric_limits<c_type>::quiet_NaN();
-  constexpr c_type min = -4.0f;
-  constexpr c_type max = 3.0f;
+  const c_type nan = factory_.NaN();
+  const c_type min = factory_.MakeValue(-4.0);
+  const c_type max = factory_.MakeValue(3.0);
 
   std::array<c_type, kNumValues> all_nans{nan, nan, nan, nan, nan, nan, nan, nan};
-  std::array<c_type, kNumValues> some_nans{nan, max, -3.0f, -1.0f, nan, 2.0f, min, nan};
-  std::array<c_type, kNumValues> other_nans{1.5f, max, -3.0f, -1.0f, nan, 2.0f, min, nan};
+  std::array<c_type, kNumValues> some_nans{nan,
+                                           max,
+                                           factory_.MakeValue(-3.0),
+                                           factory_.MakeValue(-1.0),
+                                           nan,
+                                           factory_.MakeValue(2.0),
+                                           min,
+                                           nan};
+  std::array<c_type, kNumValues> other_nans{factory_.MakeValue(1.5),
+                                            max,
+                                            factory_.MakeValue(-3.0),
+                                            factory_.MakeValue(-1.0),
+                                            nan,
+                                            factory_.MakeValue(2.0),
+                                            min,
+                                            nan};
 
-  uint8_t valid_bitmap = 0x7F;  // 0b01111111
+  auto check_array = [&](const std::shared_ptr<::arrow::Array>& array) {
+    ASSERT_OK(array->ValidateFull());
+    auto stats = MakeStatistics<ParquetType>(&descr);
+    stats->Update(*array);
+    ASSERT_TRUE(stats->HasMinMax());
+    this->CheckEq(stats->min(), min);
+    this->CheckEq(stats->max(), max);
+    ASSERT_EQ(1, stats->nan_count());
+  };
+  using ArrowValue = std::conditional_t<std::is_same_v<c_type, FLBA>, Float16, c_type>;
+  auto values = ::arrow::ArrayFromJSON(::arrow::CTypeTraits<ArrowValue>::type_singleton(),
+                                       "[42, null, NaN, 3, -4, -99]");
+  check_array(values->Slice(1, 4));
+
+  if constexpr (std::is_same_v<DType, Float16LogicalType>) {
+    std::shared_ptr<::arrow::Array> binary;
+    ::arrow::ArrayFromVector<::arrow::FixedSizeBinaryType, const uint8_t*>(
+        ::arrow::fixed_size_binary(2), {nan.ptr, max.ptr, min.ptr}, &binary);
+    check_array(binary);
+  }
+
+  uint8_t valid_bitmap = 0b0111'1111;
   // NaNs excluded
-  uint8_t valid_bitmap_no_nans = 0x6E;  // 0b01101110
+  uint8_t valid_bitmap_no_nans = 0b0110'1110;
 
   this->CheckNaNs(&descr, all_nans, some_nans, other_nans, min, max, valid_bitmap,
                   valid_bitmap_no_nans);
+
+  // All-NaN batches surround two numeric batches. The second expands both bounds.
+  const std::array input{nan, nan, negative_zero_, positive_zero_, min, max, nan, nan};
+  auto single = MakeStatistics<ParquetType>(&descr);
+  AssertMinMaxAre(single, input, min, max);
+  ASSERT_EQ(4, single->nan_count());
+
+  auto merged = MakeStatistics<ParquetType>(&descr);
+  for (size_t i = 0; i < input.size(); i += 2) {
+    auto page = MakeStatistics<ParquetType>(&descr);
+    page->Update(std::span(input).subspan(i, 2), 0);
+    merged->Merge(*page);
+  }
+  ASSERT_TRUE(single->Equals(*merged));
 }
 
 // GH-50182: an all-infinity column must report that infinity as its min/max,
 // rather than the largest finite value (a finite seed is never displaced by an
 // infinity of the same sign). A NaN interspersed in such a column must be
 // ignored without corrupting the infinite min/max.
-template <typename T>
-void TestFloatStatistics<T>::TestInfinities() {
-  NodePtr node = this->MakeNode("f", Repetition::REQUIRED);
+template <typename Param>
+void TestFloatStatistics<Param>::TestInfinities() {
+  NodePtr node = MakeNode("f", Repetition::REQUIRED);
   ColumnDescriptor descr(node, 0, 0);
 
-  constexpr c_type inf = std::numeric_limits<c_type>::infinity();
-  constexpr c_type nan = std::numeric_limits<c_type>::quiet_NaN();
-  std::vector<c_type> all_pos_inf{inf, inf, inf};
-  std::vector<c_type> all_neg_inf{-inf, -inf, -inf};
-  std::vector<c_type> mixed_inf{inf, -inf};
-  std::vector<c_type> pos_inf_with_nan{inf, nan, inf};
-  std::vector<c_type> neg_inf_with_nan{-inf, nan, -inf};
+  const c_type pinf = factory_.PosInf();
+  const c_type ninf = factory_.NegInf();
+  const c_type fnan = factory_.NaN();
 
-  AssertMinMaxAre(MakeStatistics<ParquetType>(&descr), all_pos_inf, inf, inf);
-  AssertMinMaxAre(MakeStatistics<ParquetType>(&descr), all_neg_inf, -inf, -inf);
-  AssertMinMaxAre(MakeStatistics<ParquetType>(&descr), mixed_inf, -inf, inf);
-  AssertMinMaxAre(MakeStatistics<ParquetType>(&descr), pos_inf_with_nan, inf, inf);
-  AssertMinMaxAre(MakeStatistics<ParquetType>(&descr), neg_inf_with_nan, -inf, -inf);
-}
-
-struct BufferedFloat16 {
-  explicit BufferedFloat16(Float16 f16) : f16(f16) {
-    this->f16.ToLittleEndian(bytes_.data());
-  }
-  explicit BufferedFloat16(float f) : BufferedFloat16(Float16::FromFloat(f)) {}
-  const uint8_t* bytes() const { return bytes_.data(); }
-
-  Float16 f16;
-  std::array<uint8_t, 2> bytes_;
-};
-
-template <>
-void TestFloatStatistics<Float16LogicalType>::TestNaNs() {
-  constexpr int kNumValues = 8;
-
-  NodePtr node = this->MakeNode("f", Repetition::OPTIONAL);
-  ColumnDescriptor descr(node, 1, 1);
-
-  using F16 = BufferedFloat16;
-  const auto nan_f16 = F16(std::numeric_limits<Float16>::quiet_NaN());
-  const auto min_f16 = F16(-4.0f);
-  const auto max_f16 = F16(+3.0f);
-
-  const auto min = FLBA{min_f16.bytes()};
-  const auto max = FLBA{max_f16.bytes()};
-
-  std::array<F16, kNumValues> all_nans_f16 = {nan_f16, nan_f16, nan_f16, nan_f16,
-                                              nan_f16, nan_f16, nan_f16, nan_f16};
-  std::array<F16, kNumValues> some_nans_f16 = {
-      nan_f16, max_f16, F16(-3.0f), F16(-1.0f), nan_f16, F16(+2.0f), min_f16, nan_f16};
-  std::array<F16, kNumValues> other_nans_f16 = some_nans_f16;
-  other_nans_f16[0] = F16(+1.5f);  // +1.5
-
-  auto prepare_values = [](const auto& values) -> std::vector<FLBA> {
-    std::vector<FLBA> out(values.size());
-    std::transform(values.begin(), values.end(), out.begin(),
-                   [](const F16& f16) { return FLBA{f16.bytes()}; });
-    return out;
-  };
-
-  auto all_nans = prepare_values(all_nans_f16);
-  auto some_nans = prepare_values(some_nans_f16);
-  auto other_nans = prepare_values(other_nans_f16);
-
-  uint8_t valid_bitmap = 0x7F;  // 0b01111111
-  // NaNs excluded
-  uint8_t valid_bitmap_no_nans = 0x6E;  // 0b01101110
-
-  this->CheckNaNs(&descr, all_nans, some_nans, other_nans, min, max, valid_bitmap,
-                  valid_bitmap_no_nans);
-}
-
-template <>
-void TestFloatStatistics<Float16LogicalType>::TestInfinities() {
-  NodePtr node = this->MakeNode("f", Repetition::REQUIRED);
-  ColumnDescriptor descr(node, 0, 0);
-
-  using F16 = BufferedFloat16;
-  const auto pos_inf = F16(std::numeric_limits<Float16>::infinity());
-  const auto neg_inf = F16(-std::numeric_limits<Float16>::infinity());
-  const auto nan = F16(std::numeric_limits<Float16>::quiet_NaN());
-  const auto pinf = FLBA{pos_inf.bytes()};
-  const auto ninf = FLBA{neg_inf.bytes()};
-  const auto fnan = FLBA{nan.bytes()};
-
-  std::vector<FLBA> all_pos_inf{pinf, pinf, pinf};
-  std::vector<FLBA> all_neg_inf{ninf, ninf, ninf};
-  std::vector<FLBA> mixed_inf{pinf, ninf};
-  std::vector<FLBA> pos_inf_with_nan{pinf, fnan, pinf};
-  std::vector<FLBA> neg_inf_with_nan{ninf, fnan, ninf};
+  std::vector<c_type> all_pos_inf{pinf, pinf, pinf};
+  std::vector<c_type> all_neg_inf{ninf, ninf, ninf};
+  std::vector<c_type> mixed_inf{pinf, ninf};
+  std::vector<c_type> pos_inf_with_nan{pinf, fnan, pinf};
+  std::vector<c_type> neg_inf_with_nan{ninf, fnan, ninf};
 
   AssertMinMaxAre(MakeStatistics<ParquetType>(&descr), all_pos_inf, pinf, pinf);
   AssertMinMaxAre(MakeStatistics<ParquetType>(&descr), all_neg_inf, ninf, ninf);
@@ -1729,18 +1889,851 @@ void TestFloatStatistics<Float16LogicalType>::TestInfinities() {
   AssertMinMaxAre(MakeStatistics<ParquetType>(&descr), neg_inf_with_nan, ninf, ninf);
 }
 
-using FloatingPointTypes = ::testing::Types<FloatType, DoubleType, Float16LogicalType>;
+using FloatingPointTypes = ::testing::Types<
+    FloatStatisticsTestParam<FloatType, ColumnOrder::TYPE_DEFINED_ORDER>,
+    FloatStatisticsTestParam<DoubleType, ColumnOrder::TYPE_DEFINED_ORDER>,
+    FloatStatisticsTestParam<Float16LogicalType, ColumnOrder::TYPE_DEFINED_ORDER>,
+    FloatStatisticsTestParam<FloatType, ColumnOrder::IEEE_754_TOTAL_ORDER>,
+    FloatStatisticsTestParam<DoubleType, ColumnOrder::IEEE_754_TOTAL_ORDER>,
+    FloatStatisticsTestParam<Float16LogicalType, ColumnOrder::IEEE_754_TOTAL_ORDER>>;
 
-TYPED_TEST_SUITE(TestFloatStatistics, FloatingPointTypes);
+struct FloatStatisticsTestNames {
+  template <typename Param>
+  static std::string GetName(int) {
+    using DType = typename Param::DType;
+    const auto type_name = [] {
+      if constexpr (std::is_same_v<DType, Float16LogicalType>) {
+        return LogicalType::Float16()->ToString();
+      } else {
+        return TypeToString(RebindLogical<DType>::ParquetType::type_num);
+      }
+    }();
+    return type_name + "_" + ColumnOrderToString(Param::order);
+  }
+};
+TYPED_TEST_SUITE(TestFloatStatistics, FloatingPointTypes, FloatStatisticsTestNames);
 
 TYPED_TEST(TestFloatStatistics, NegativeZeros) { this->TestNegativeZeroes(); }
 TYPED_TEST(TestFloatStatistics, NaNs) { this->TestNaNs(); }
 TYPED_TEST(TestFloatStatistics, Infinities) { this->TestInfinities(); }
 
+template <typename DType, typename UInt>
+void TestFloatNativeTotalOrder(UInt negative_nan_bits, UInt positive_nan_bits) {
+  using T = typename DType::c_type;
+  auto node = PrimitiveNode::Make("f", Repetition::REQUIRED, DType::type_num);
+  ColumnDescriptor descr(node, 0, 0);
+
+  const T negative_nan = SafeCopy<T>(negative_nan_bits);
+  const T positive_nan = SafeCopy<T>(positive_nan_bits);
+  const T positive_zero = T{0};
+  std::array<T, 3> mixed{negative_nan, positive_zero, positive_nan};
+
+  // The comparator includes NaNs even when numeric values are present.
+  auto comparator = MakeComparator<DType>(&descr);
+  auto dense = comparator->GetMinMax(mixed.data(), mixed.size());
+  EXPECT_EQ(negative_nan_bits, SafeCopy<UInt>(dense.first));
+  EXPECT_EQ(positive_nan_bits, SafeCopy<UInt>(dense.second));
+  constexpr uint8_t valid_bits = 0b0000'1100;  // Skip the negative NaN at offset 1.
+  auto spaced = comparator->GetMinMaxSpaced(mixed.data(), mixed.size(), &valid_bits,
+                                            /*valid_bits_offset=*/1);
+  EXPECT_EQ(UInt{0}, SafeCopy<UInt>(spaced.first));
+  EXPECT_EQ(positive_nan_bits, SafeCopy<UInt>(spaced.second));
+
+  auto stats = MakeStatistics<DType>(&descr);
+  stats->Update(mixed, 0);
+  ASSERT_EQ(2, stats->nan_count());
+  ASSERT_TRUE(stats->HasMinMax());
+  ASSERT_EQ(UInt{0}, SafeCopy<UInt>(stats->min()));
+  ASSERT_EQ(UInt{0}, SafeCopy<UInt>(stats->max()));
+
+  std::array<T, 2> all_nan{positive_nan, negative_nan};
+  stats->Reset();
+  stats->Update(all_nan, 0);
+  ASSERT_EQ(2, stats->nan_count());
+  ASSERT_EQ(negative_nan_bits, SafeCopy<UInt>(stats->min()));
+  ASSERT_EQ(positive_nan_bits, SafeCopy<UInt>(stats->max()));
+
+  auto same = MakeStatistics<DType>(&descr);
+  same->Update(all_nan, 0);
+  ASSERT_TRUE(stats->Equals(*same));
+
+  auto numeric = MakeStatistics<DType>(&descr);
+  std::array<T, 1> values{T{1}};
+  numeric->Update(values, 0);
+  stats->Merge(*numeric);
+  ASSERT_EQ(2, stats->nan_count());
+  ASSERT_EQ(T{1}, stats->min());
+  ASSERT_EQ(T{1}, stats->max());
+}
+
+TEST(TestFloatStatistics, TotalOrder) {
+  // -qNaN(payload=1), +qNaN(payload=1).
+  TestFloatNativeTotalOrder<FloatType>(uint32_t{0xffc00001}, uint32_t{0x7fc00001});
+  // -qNaN(payload=1), +qNaN(payload=1).
+  TestFloatNativeTotalOrder<DoubleType>(uint64_t{0xfff8000000000001},
+                                        uint64_t{0x7ff8000000000001});
+}
+
+TEST(TestFloatStatistics, UnknownOrderDoesNotClaimZeroNaNs) {
+  // Without a comparator the values are not inspected, so no NaN count is known.
+  auto node = PrimitiveNode::Make("f", Repetition::REQUIRED, Type::DOUBLE);
+  std::static_pointer_cast<PrimitiveNode>(node)->SetColumnOrder(ColumnOrder::unknown_);
+  ColumnDescriptor descr(node, 0, 0);
+  auto stats = MakeStatistics<DoubleType>(&descr);
+  std::array<double, 2> values{std::numeric_limits<double>::quiet_NaN(), 1.0};
+  stats->Update(values, /*null_count=*/0);
+  EXPECT_FALSE(stats->HasMinMax());
+  EXPECT_EQ(std::nullopt, stats->nan_count());
+  EXPECT_FALSE(stats->Encode().nan_count.has_value());
+}
+
+TEST(TestFloatStatistics, TotalOrderRejectsInvalidBounds) {
+  auto node = PrimitiveNode::Make("f", Repetition::REQUIRED, Type::DOUBLE);
+  ColumnDescriptor descr(node, 0, 0);
+  ASSERT_EQ(ColumnOrder::IEEE_754_TOTAL_ORDER, descr.column_order().get_order());
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const std::vector<std::pair<double, double>> invalid{{5, 1}, {nan, 1}, {1, nan}};
+  for (auto [min, max] : invalid) {
+    auto stats = MakeStatistics<DoubleType>(&descr);
+    stats->SetMinMax(min, max);
+    EXPECT_FALSE(stats->HasMinMax()) << "SetMinMax(" << min << ", " << max << ")";
+  }
+
+  // A FLOAT16 bound without data.
+  auto float16_node = PrimitiveNode::Make(
+      "h", Repetition::REQUIRED, LogicalType::Float16(), Type::FIXED_LEN_BYTE_ARRAY, 2);
+  ColumnDescriptor float16_descr(float16_node, 0, 0);
+  ASSERT_EQ(ColumnOrder::IEEE_754_TOTAL_ORDER, float16_descr.column_order().get_order());
+  auto float16_stats = MakeStatistics<FLBAType>(&float16_descr);
+  float16_stats->SetMinMax(FLBA{}, FLBA{});
+  EXPECT_FALSE(float16_stats->HasMinMax());
+}
+
+TEST(TestStatistics, NonFloatColumnReadsNoNaNCount) {
+  // Only FLOAT, DOUBLE and FLOAT16 columns may carry a NaN count.
+  auto node = PrimitiveNode::Make("i", Repetition::OPTIONAL, Type::INT32);
+  ColumnDescriptor descr(node, 1, 0);
+  EncodedStatistics encoded;
+  encoded.set_null_count(1);
+  encoded.set_nan_count(3);
+  auto stats = Statistics::Make(&descr, &encoded, /*num_values=*/10);
+  EXPECT_EQ(std::nullopt, stats->nan_count());
+  EXPECT_FALSE(stats->Encode().nan_count.has_value());
+}
+
+TEST(TestFloatStatistics, SlicedNullableArrowArray) {
+  auto values =
+      ::arrow::ArrayFromJSON(::arrow::float64(), "[99.0, null, NaN, 5.0, null, -8.0]");
+  auto slice = values->Slice(1, 4);
+  auto node = PrimitiveNode::Make("f", Repetition::OPTIONAL, Type::DOUBLE);
+  ColumnDescriptor descr(node, /*max_definition_level=*/1, /*max_repetition_level=*/0);
+
+  auto stats = MakeStatistics<DoubleType>(&descr);
+  stats->Update(*slice);
+  EXPECT_EQ(2, stats->num_values());
+  EXPECT_EQ(2, stats->null_count());
+  EXPECT_EQ(1, stats->nan_count());
+  ASSERT_TRUE(stats->HasMinMax());
+  EXPECT_EQ(5.0, stats->min());
+  EXPECT_EQ(5.0, stats->max());
+}
+
+TEST(TestFloatStatistics, TotalOrderFloat16) {
+  // -qNaN(payload=1), +qNaN(payload=1).
+  FloatValueFactory<Float16LogicalType> factory;
+  const auto negative_nan = factory.FromBits(0xfe01);
+  const auto positive_nan = factory.FromBits(0x7e01);
+  const auto positive_zero = factory.FromBits(0x0000);
+  std::array<FLBA, 3> values{negative_nan, positive_zero, positive_nan};
+  auto node = PrimitiveNode::Make("f", Repetition::REQUIRED, LogicalType::Float16(),
+                                  Type::FIXED_LEN_BYTE_ARRAY, 2);
+  ColumnDescriptor descr(node, 0, 0);
+  auto stats = MakeStatistics<FLBAType>(&descr);
+  stats->Update(values, 0);
+  ASSERT_EQ(2, stats->nan_count());
+  // 0x0000 is Float16 +0.
+  ASSERT_EQ(Float16::FromBits(0x0000), Float16::FromLittleEndian(stats->min().ptr));
+  ASSERT_EQ(Float16::FromBits(0x0000), Float16::FromLittleEndian(stats->max().ptr));
+
+  std::array<FLBA, 2> all_nan{positive_nan, negative_nan};
+  stats->Reset();
+  stats->Update(all_nan, 0);
+  ASSERT_EQ(0xfe01, Float16::FromLittleEndian(stats->min().ptr).bits());
+  ASSERT_EQ(0x7e01, Float16::FromLittleEndian(stats->max().ptr).bits());
+}
+
+// ----------------------------------------------------------------------
+// Update() and UpdateSpaced() compute IEEE 754 total-order statistics for FLOAT
+// and DOUBLE with a separate fast path. Update(const ::arrow::Array&) still uses
+// the per-value FloatingValueSummary, so it serves as the reference.
+
+template <typename T>
+using FloatBitsType = std::conditional_t<sizeof(T) == 4, uint32_t, uint64_t>;
+
+template <typename T>
+std::string DescribeFloat(T value) {
+  std::ostringstream ss;
+  ss << std::setprecision(std::numeric_limits<T>::max_digits10) << value << " (0x"
+     << std::hex << std::setw(sizeof(T) * 2) << std::setfill('0')
+     << SafeCopy<FloatBitsType<T>>(value) << ")";
+  return ss.str();
+}
+
+template <typename DType>
+const char* FloatTypeName() {
+  return std::is_same_v<DType, FloatType> ? "FLOAT" : "DOUBLE";
+}
+
+template <typename DType>
+std::shared_ptr<ColumnDescriptor> MakeTotalOrderDescriptor(Repetition::type repetition) {
+  auto node = PrimitiveNode::Make("f", repetition, DType::type_num);
+  std::static_pointer_cast<PrimitiveNode>(node)->SetColumnOrder(
+      ColumnOrder::ieee_754_total_order_);
+  const int16_t max_def_level = repetition == Repetition::OPTIONAL ? 1 : 0;
+  return std::make_shared<ColumnDescriptor>(node, max_def_level, 0);
+}
+
+// Return a description of every difference, or an empty string.
+template <typename DType>
+std::string CompareFloatStatistics(const TypedStatistics<DType>& expected,
+                                   const TypedStatistics<DType>& actual) {
+  using T = typename DType::c_type;
+  std::ostringstream ss;
+  auto bound = [](const TypedStatistics<DType>& stats, bool min) -> std::string {
+    if (!stats.HasMinMax()) return "unset";
+    return DescribeFloat<T>(min ? stats.min() : stats.max());
+  };
+  auto count = [](std::optional<int64_t> value) {
+    return value.has_value() ? std::to_string(*value) : std::string("unset");
+  };
+  auto check = [&](const char* field, const std::string& e, const std::string& a) {
+    if (e != a) ss << "  " << field << ": expected " << e << ", actual " << a << "\n";
+  };
+  check("min", bound(expected, true), bound(actual, true));
+  check("max", bound(expected, false), bound(actual, false));
+  check("nan_count", count(expected.nan_count()), count(actual.nan_count()));
+  check("null_count", std::to_string(expected.null_count()),
+        std::to_string(actual.null_count()));
+  check("num_values", std::to_string(expected.num_values()),
+        std::to_string(actual.num_values()));
+  return ss.str();
+}
+
+template <typename T>
+std::vector<T> FloatEdgeValues() {
+  using Limits = std::numeric_limits<T>;
+  using UInt = FloatBitsType<T>;
+  constexpr int kMantissaBits = Limits::digits - 1;
+  const UInt sign = UInt{1} << (sizeof(T) * 8 - 1);
+  const UInt quiet = (~UInt{0} >> 1) & ~((UInt{1} << (kMantissaBits - 1)) - 1);
+  const UInt exponent = quiet & ~(UInt{1} << (kMantissaBits - 1));
+  // +NaN and -NaN with two payloads each, then +-inf, +-largest finite, +-1,
+  // +-smallest subnormal, -0.0 and +0.0.
+  return {SafeCopy<T>(quiet | 1),
+          SafeCopy<T>(quiet | 2),
+          SafeCopy<T>(sign | quiet | 1),
+          SafeCopy<T>(sign | exponent | 1),
+          Limits::infinity(),
+          -Limits::infinity(),
+          Limits::max(),
+          Limits::lowest(),
+          T{1},
+          T{-1},
+          Limits::denorm_min(),
+          -Limits::denorm_min(),
+          T{-0.0},
+          T{0.0}};
+}
+
+// Whether two FLOAT or DOUBLE statistics are equal, bounds compared bit for bit.
+template <typename DType>
+bool SameFloatStatistics(const TypedStatistics<DType>& left,
+                         const TypedStatistics<DType>& right) {
+  using UInt = FloatBitsType<typename DType::c_type>;
+  if (left.HasMinMax() != right.HasMinMax() || left.nan_count() != right.nan_count() ||
+      left.null_count() != right.null_count() ||
+      left.num_values() != right.num_values()) {
+    return false;
+  }
+  return !left.HasMinMax() ||
+         (SafeCopy<UInt>(left.min()) == SafeCopy<UInt>(right.min()) &&
+          SafeCopy<UInt>(left.max()) == SafeCopy<UInt>(right.max()));
+}
+
+// Compare the fast path with the reference on every sequence of 1 to
+// `max_length` values drawn from `alphabet`.
+template <typename DType, int max_length>
+void CheckTotalOrderSequences(const std::vector<typename DType::c_type>& alphabet) {
+  using T = typename DType::c_type;
+  using ArrayType = typename ::arrow::CTypeTraits<T>::ArrayType;
+  auto descr = MakeTotalOrderDescriptor<DType>(Repetition::REQUIRED);
+  auto fast = MakeStatistics<DType>(descr.get());
+  auto reference = MakeStatistics<DType>(descr.get());
+
+  std::array<T, max_length> values{};
+  auto buffer = ::arrow::Buffer::Wrap(values.data(), values.size());
+  int64_t num_sequences = 0;
+  int64_t expected_sequences = 0;
+  for (int length = 1; length <= max_length; ++length) {
+    ArrayType array(length, buffer);
+    int64_t num_codes = 1;
+    for (int i = 0; i < length; ++i) num_codes *= alphabet.size();
+    expected_sequences += num_codes;
+    for (int64_t code = 0; code < num_codes; ++code, ++num_sequences) {
+      for (int64_t i = 0, rest = code; i < length; ++i, rest /= alphabet.size()) {
+        values[i] = alphabet[rest % alphabet.size()];
+      }
+      fast->Reset();
+      fast->Update(values.data(), length, /*null_count=*/0);
+      reference->Reset();
+      reference->Update(array);
+      if (!SameFloatStatistics(*reference, *fast)) {
+        std::ostringstream ss;
+        ss << FloatTypeName<DType>() << " values:";
+        for (int i = 0; i < length; ++i) ss << " " << DescribeFloat(values[i]);
+        FAIL() << ss.str() << "\n" << CompareFloatStatistics(*reference, *fast);
+      }
+    }
+  }
+  ASSERT_EQ(expected_sequences, num_sequences);
+}
+
+TEST(TestFloatStatistics, TotalOrderMatchesReferenceOnEdgeSequences) {
+  // Every sequence of 1 to 4 values drawn from 14 edge values: 41,370 per type.
+  CheckTotalOrderSequences<FloatType, 4>(FloatEdgeValues<float>());
+  CheckTotalOrderSequences<DoubleType, 4>(FloatEdgeValues<double>());
+}
+
+template <typename T>
+void CheckTotalOrderLongSequences() {
+  using UInt = FloatBitsType<T>;
+  constexpr int kMantissaBits = std::numeric_limits<T>::digits - 1;
+  const UInt sign = UInt{1} << (sizeof(T) * 8 - 1);
+  const UInt quiet_nan = (~UInt{0} >> 1) & ~((UInt{1} << (kMantissaBits - 1)) - 1);
+  // Up to 9 values, so that FLOAT (8 lanes) and DOUBLE (4 lanes) run the lane loop
+  // and its tail. Zeros of both signs and NaNs of both signs are the values whose
+  // order the lanes must keep; with four values the 349,524 sequences per type
+  // run in a fraction of a second, a fifth value would take several times longer.
+  const std::vector<T> alphabet{T{-0.0}, T{0.0}, SafeCopy<T>(quiet_nan | 1),
+                                SafeCopy<T>(sign | quiet_nan | 1)};
+  if constexpr (std::is_same_v<T, float>) {
+    CheckTotalOrderSequences<FloatType, 9>(alphabet);
+  } else {
+    CheckTotalOrderSequences<DoubleType, 9>(alphabet);
+  }
+}
+
+TEST(TestFloatStatistics, TotalOrderMatchesReferenceOnLongSequences) {
+  CheckTotalOrderLongSequences<float>();
+  CheckTotalOrderLongSequences<double>();
+}
+
+// One Update() or UpdateSpaced() call of the fuzz test.
+template <typename T>
+struct FloatFuzzCall {
+  std::vector<T> values;  // Null slots hold arbitrary values.
+  std::vector<bool> is_null;
+  bool spaced = false;  // UpdateSpaced() and WriteBatchSpaced(); always if nulls.
+  int64_t valid_bits_offset = 0;
+};
+
+// The input of one fuzz iteration: one column chunk split into calls.
+template <typename T>
+struct FloatFuzzCase {
+  std::vector<FloatFuzzCall<T>> calls;
+  int64_t data_pagesize = 1 << 20;
+  int64_t write_batch_size = 1024;
+};
+
+template <typename T>
+std::string DescribeFuzzCase(const FloatFuzzCase<T>& fuzz_case) {
+  std::ostringstream ss;
+  ss << "  writer: data_pagesize=" << fuzz_case.data_pagesize
+     << " write_batch_size=" << fuzz_case.write_batch_size << "\n";
+  for (size_t c = 0; c < fuzz_case.calls.size(); ++c) {
+    const auto& call = fuzz_case.calls[c];
+    ss << "  call " << c << ": "
+       << (call.spaced ? "UpdateSpaced(valid_bits_offset=" +
+                             std::to_string(call.valid_bits_offset) + ")"
+                       : std::string("Update()"))
+       << ", " << call.values.size() << " values:";
+    for (size_t i = 0; i < call.values.size(); ++i) {
+      ss << (i % 4 == 0 ? "\n    " : "  ");
+      if (call.is_null[i]) {
+        ss << "null (slot holds " << DescribeFloat(call.values[i]) << "),";
+      } else {
+        ss << DescribeFloat(call.values[i]) << ",";
+      }
+    }
+    ss << "\n";
+  }
+  return ss.str();
+}
+
+template <typename T>
+std::vector<uint8_t> MakeValidBits(const FloatFuzzCall<T>& call) {
+  // Bits before the offset are set so that an ignored offset shows up.
+  const int64_t num_bits = call.valid_bits_offset + call.values.size();
+  std::vector<uint8_t> bits(bit_util::BytesForBits(num_bits) + 1, 0xff);
+  for (size_t i = 0; i < call.values.size(); ++i) {
+    bit_util::SetBitTo(bits.data(), call.valid_bits_offset + i, !call.is_null[i]);
+  }
+  return bits;
+}
+
+template <typename T>
+std::shared_ptr<::arrow::Array> MakeFuzzArray(const FloatFuzzCase<T>& fuzz_case) {
+  using ArrayType = typename ::arrow::CTypeTraits<T>::ArrayType;
+  std::vector<T> values;
+  std::vector<uint8_t> valid(1, 0);
+  int64_t null_count = 0;
+  for (const auto& call : fuzz_case.calls) {
+    for (size_t i = 0; i < call.values.size(); ++i) {
+      if (values.size() % 8 == 0) valid.resize(values.size() / 8 + 1, 0);
+      bit_util::SetBitTo(valid.data(), values.size(), !call.is_null[i]);
+      null_count += call.is_null[i];
+      values.push_back(call.values[i]);
+    }
+  }
+  const auto length = static_cast<int64_t>(values.size());
+  return std::make_shared<ArrayType>(length, ::arrow::Buffer::FromVector(values),
+                                     ::arrow::Buffer::FromVector(valid), null_count);
+}
+
+// Run the fast path and the reference on one case. Return a description of
+// every difference, or an empty string.
+template <typename DType>
+std::string CheckFloatFuzzCase(const FloatFuzzCase<typename DType::c_type>& fuzz_case) {
+  using T = typename DType::c_type;
+  auto descr = MakeTotalOrderDescriptor<DType>(Repetition::OPTIONAL);
+  auto array = MakeFuzzArray(fuzz_case);
+  auto reference = MakeStatistics<DType>(descr.get());
+  reference->Update(*array);
+
+  // Statistics.
+  auto fast = MakeStatistics<DType>(descr.get());
+  for (const auto& call : fuzz_case.calls) {
+    const auto num_slots = static_cast<int64_t>(call.values.size());
+    const auto null_count = std::count(call.is_null.begin(), call.is_null.end(), true);
+    if (call.spaced) {
+      auto valid_bits = MakeValidBits(call);
+      fast->UpdateSpaced(call.values.data(), valid_bits.data(), call.valid_bits_offset,
+                         num_slots, num_slots - null_count, null_count);
+    } else {
+      fast->Update(call.values.data(), num_slots, /*null_count=*/0);
+    }
+  }
+  std::string diff = CompareFloatStatistics(*reference, *fast);
+  if (!diff.empty()) return "statistics:\n" + diff;
+
+  // Column writer: chunk statistics and page index.
+  auto sink = CreateOutputStream();
+  auto schema = std::static_pointer_cast<GroupNode>(
+      GroupNode::Make("schema", Repetition::REQUIRED, {descr->schema_node()}));
+  auto properties = WriterProperties::Builder()
+                        .disable_dictionary()
+                        ->data_pagesize(fuzz_case.data_pagesize)
+                        ->write_batch_size(fuzz_case.write_batch_size)
+                        ->enable_write_page_index()
+                        ->build();
+  auto file_writer = ParquetFileWriter::Open(sink, schema, properties);
+  auto column_writer =
+      static_cast<TypedColumnWriter<DType>*>(file_writer->AppendRowGroup()->NextColumn());
+  for (const auto& call : fuzz_case.calls) {
+    const auto num_slots = static_cast<int64_t>(call.values.size());
+    std::vector<int16_t> def_levels(num_slots);
+    for (int64_t i = 0; i < num_slots; ++i) def_levels[i] = call.is_null[i] ? 0 : 1;
+    if (call.spaced) {
+      auto valid_bits = MakeValidBits(call);
+      column_writer->WriteBatchSpaced(num_slots, def_levels.data(), nullptr,
+                                      valid_bits.data(), call.valid_bits_offset,
+                                      call.values.data());
+    } else {
+      column_writer->WriteBatch(num_slots, def_levels.data(), nullptr,
+                                call.values.data());
+    }
+  }
+  file_writer->Close();
+  auto buffer = sink->Finish().ValueOrDie();
+  auto file_reader =
+      ParquetFileReader::Open(std::make_shared<::arrow::io::BufferReader>(buffer));
+  auto metadata = file_reader->metadata();
+  if (metadata->schema()->Column(0)->column_order().get_order() !=
+      ColumnOrder::IEEE_754_TOTAL_ORDER) {
+    return "file: column order is not IEEE_754_TOTAL_ORDER\n";
+  }
+  auto chunk = metadata->RowGroup(0)->ColumnChunk(0);
+  if (chunk->is_stats_set()) {
+    auto chunk_stats =
+        std::static_pointer_cast<TypedStatistics<DType>>(chunk->statistics());
+    // Read statistics do not carry num_values.
+    auto expected = MakeStatistics<DType>(descr.get());
+    expected->Merge(*reference);
+    expected->IncrementNumValues(chunk_stats->num_values() - expected->num_values());
+    diff = CompareFloatStatistics(*expected, *chunk_stats);
+    if (!diff.empty()) return "chunk statistics in the file:\n" + diff;
+  } else if (array->length() > 0) {
+    return "chunk statistics in the file: not set\n";
+  }
+
+  auto row_group_index = file_reader->GetPageIndexReader()->RowGroup(0);
+  if (row_group_index == nullptr) {
+    return array->length() > 0 ? "page index: missing\n" : "";
+  }
+  auto column_index = row_group_index->GetColumnIndex(0);
+  auto offset_index = row_group_index->GetOffsetIndex(0);
+  const auto& pages = offset_index->page_locations();
+  auto nan_counts = column_index->nan_counts();
+  if (!nan_counts.has_value() || nan_counts->size() != pages.size()) {
+    return "page index: nan_counts missing or of the wrong size\n";
+  }
+  std::ostringstream ss;
+  for (size_t p = 0; p < pages.size(); ++p) {
+    const int64_t first_row = pages[p].first_row_index;
+    const int64_t end_row =
+        p + 1 < pages.size() ? pages[p + 1].first_row_index : array->length();
+    auto page_reference = MakeStatistics<DType>(descr.get());
+    page_reference->Update(*array->Slice(first_row, end_row - first_row));
+    const std::string page = "  page " + std::to_string(p) + " (rows " +
+                             std::to_string(first_row) + " to " +
+                             std::to_string(end_row - 1) + ")";
+    if ((*nan_counts)[p] != page_reference->nan_count()) {
+      ss << page << " nan_count: expected " << *page_reference->nan_count() << ", actual "
+         << (*nan_counts)[p] << "\n";
+    }
+    if (column_index->null_counts()[p] != page_reference->null_count()) {
+      ss << page << " null_count: expected " << page_reference->null_count()
+         << ", actual " << column_index->null_counts()[p] << "\n";
+    }
+    if (page_reference->HasMinMax() &&
+        (column_index->null_pages()[p] ||
+         column_index->encoded_min_values()[p] != page_reference->EncodeMin() ||
+         column_index->encoded_max_values()[p] != page_reference->EncodeMax())) {
+      auto decode = [&](const std::string& encoded) {
+        if (column_index->null_pages()[p] || encoded.size() != sizeof(T)) {
+          return std::string("unset");
+        }
+        T value;
+        std::memcpy(&value, encoded.data(), sizeof(T));
+        return DescribeFloat(value);
+      };
+      ss << page << " min/max: expected " << DescribeFloat(page_reference->min()) << " / "
+         << DescribeFloat(page_reference->max()) << ", actual "
+         << decode(column_index->encoded_min_values()[p]) << " / "
+         << decode(column_index->encoded_max_values()[p]) << "\n";
+    }
+  }
+  diff = ss.str();
+  return diff.empty() ? diff : "page index:\n" + diff;
+}
+
+// Drop calls and values while the case still fails.
+template <typename DType>
+FloatFuzzCase<typename DType::c_type> ShrinkFloatFuzzCase(
+    FloatFuzzCase<typename DType::c_type> fuzz_case) {
+  using Case = FloatFuzzCase<typename DType::c_type>;
+  auto fails = [](const Case& candidate) {
+    return !CheckFloatFuzzCase<DType>(candidate).empty();
+  };
+  bool progress = true;
+  while (progress) {
+    progress = false;
+    auto try_candidate = [&](const Case& candidate) {
+      if (!fails(candidate)) return false;
+      fuzz_case = candidate;
+      progress = true;
+      return true;
+    };
+    // Drop a call, or merge it into the previous one.
+    for (size_t c = 0; c < fuzz_case.calls.size(); ++c) {
+      Case candidate = fuzz_case;
+      candidate.calls.erase(candidate.calls.begin() + c);
+      if (try_candidate(candidate)) break;
+      if (c == 0) continue;
+      candidate = fuzz_case;
+      auto& previous = candidate.calls[c - 1];
+      const auto& call = candidate.calls[c];
+      previous.values.insert(previous.values.end(), call.values.begin(),
+                             call.values.end());
+      previous.is_null.insert(previous.is_null.end(), call.is_null.begin(),
+                              call.is_null.end());
+      previous.spaced = previous.spaced || call.spaced;
+      candidate.calls.erase(candidate.calls.begin() + c);
+      if (try_candidate(candidate)) break;
+    }
+    // Drop ranges of values, halving the range size down to one value.
+    for (size_t c = 0; c < fuzz_case.calls.size(); ++c) {
+      for (size_t size = fuzz_case.calls[c].values.size(); size > 0; size /= 2) {
+        for (size_t begin = 0; begin + size <= fuzz_case.calls[c].values.size();) {
+          Case candidate = fuzz_case;
+          auto& call = candidate.calls[c];
+          call.values.erase(call.values.begin() + begin,
+                            call.values.begin() + begin + size);
+          call.is_null.erase(call.is_null.begin() + begin,
+                             call.is_null.begin() + begin + size);
+          if (!try_candidate(candidate)) begin += size;
+        }
+      }
+    }
+    // Simplify the calls and the writer settings.
+    for (size_t c = 0; c < fuzz_case.calls.size(); ++c) {
+      const auto& call = fuzz_case.calls[c];
+      if (call.valid_bits_offset != 0) {
+        Case candidate = fuzz_case;
+        candidate.calls[c].valid_bits_offset = 0;
+        try_candidate(candidate);
+      }
+      if (fuzz_case.calls[c].spaced &&
+          std::none_of(call.is_null.begin(), call.is_null.end(), std::identity{})) {
+        Case candidate = fuzz_case;
+        candidate.calls[c].spaced = false;
+        try_candidate(candidate);
+      }
+    }
+    if (fuzz_case.data_pagesize != (1 << 20) || fuzz_case.write_batch_size != 1024) {
+      Case candidate = fuzz_case;
+      candidate.data_pagesize = 1 << 20;
+      candidate.write_batch_size = 1024;
+      try_candidate(candidate);
+    }
+  }
+  return fuzz_case;
+}
+
+template <typename T>
+class FloatFuzzGenerator {
+ public:
+  explicit FloatFuzzGenerator(uint64_t seed) : rng_(seed) {
+    using Limits = std::numeric_limits<T>;
+    edge_values_ = FloatEdgeValues<T>();
+    // Values next to the edges.
+    for (T value : {T{0}, T{1}, T{-1}, Limits::max(), Limits::lowest(), Limits::min(),
+                    -Limits::min(), Limits::denorm_min(), -Limits::denorm_min()}) {
+      edge_values_.push_back(std::nextafter(value, Limits::infinity()));
+      edge_values_.push_back(std::nextafter(value, -Limits::infinity()));
+    }
+  }
+
+  FloatFuzzCase<T> Next() {
+    FloatFuzzCase<T> fuzz_case;
+    fuzz_case.data_pagesize = Pick<int64_t>({64, 1024, 8192, 1 << 20});
+    fuzz_case.write_batch_size = Pick<int64_t>({7, 64, 1024, 4096});
+    const int num_calls = static_cast<int>(Uniform(1, 6));
+    for (int c = 0; c < num_calls; ++c) {
+      fuzz_case.calls.push_back(NextCall());
+    }
+    return fuzz_case;
+  }
+
+ private:
+  FloatFuzzCall<T> NextCall() {
+    FloatFuzzCall<T> call;
+    // Lengths around the lane width, run boundaries and the write batch size.
+    const int64_t length =
+        Coin(0.7) ? Pick<int64_t>({0,    1,    2,    3,    4,    5,    7,   8,  9,
+                                   15,   16,   17,   31,   32,   33,   63,  64, 65,
+                                   1023, 1024, 1025, 2047, 2048, 2049, 4097})
+                  : Uniform(0, 2100);
+    enum {
+      kMixed,
+      kAllNaN,
+      kZeros,
+      kNoNaN,
+      kRepeated
+    } value_mode = Pick({kMixed, kMixed, kMixed, kAllNaN, kZeros, kNoNaN, kRepeated});
+    const T repeated = NextValue();
+    const double null_probability = Pick({0.0, 0.0, 0.0, 0.1, 0.5, 0.9, 1.0});
+    const bool null_runs = Coin(0.3);
+    bool is_null = false;
+    for (int64_t i = 0; i < length; ++i) {
+      T value = NextValue();
+      switch (value_mode) {
+        case kAllNaN:
+          value = NextNaN();
+          break;
+        case kZeros:
+          value = Coin(0.5) ? T{-0.0} : T{0.0};
+          break;
+        case kNoNaN:
+          while (std::isnan(value)) value = NextValue();
+          break;
+        case kRepeated:
+          value = repeated;
+          break;
+        default:
+          break;
+      }
+      // With null runs, the null state flips rarely.
+      if (!null_runs || Coin(0.05)) is_null = Coin(null_probability);
+      call.values.push_back(value);
+      call.is_null.push_back(is_null);
+    }
+    const bool has_nulls =
+        std::any_of(call.is_null.begin(), call.is_null.end(), std::identity{});
+    call.spaced = has_nulls || Coin(0.5);
+    call.valid_bits_offset = call.spaced ? Uniform(0, 17) : 0;
+    return call;
+  }
+
+  T NextValue() {
+    using UInt = FloatBitsType<T>;
+    switch (Uniform(0, 9)) {
+      case 0:
+      case 1:
+      case 2:
+      case 3:
+        return Pick(std::span<const T>(edge_values_));
+      case 4:
+        return NextNaN();
+      case 5:
+        return SafeCopy<T>(static_cast<UInt>(rng_()));  // Any bit pattern.
+      case 6:
+        return static_cast<T>(std::uniform_real_distribution<double>(-1, 1)(rng_));
+      default:
+        return static_cast<T>(std::uniform_real_distribution<double>(-1e6, 1e6)(rng_));
+    }
+  }
+
+  T NextNaN() {
+    using UInt = FloatBitsType<T>;
+    constexpr int kMantissaBits = std::numeric_limits<T>::digits - 1;
+    const UInt exponent = (~UInt{0} >> 1) & ~((UInt{1} << kMantissaBits) - 1);
+    const UInt sign = Coin(0.5) ? UInt{1} << (sizeof(T) * 8 - 1) : 0;
+    UInt payload = static_cast<UInt>(rng_()) & ((UInt{1} << kMantissaBits) - 1);
+    if (Coin(0.5)) payload &= 3;
+    if (payload == 0) payload = 1;
+    return SafeCopy<T>(sign | exponent | payload);
+  }
+
+  bool Coin(double probability) {
+    return std::uniform_real_distribution<double>(0, 1)(rng_) < probability;
+  }
+  int64_t Uniform(int64_t low, int64_t high) {
+    return std::uniform_int_distribution<int64_t>(low, high)(rng_);
+  }
+  template <typename V>
+  V Pick(std::span<const V> values) {
+    return values[Uniform(0, static_cast<int64_t>(values.size()) - 1)];
+  }
+  template <typename V>
+  V Pick(std::initializer_list<V> values) {
+    return Pick(std::span<const V>(values.begin(), values.size()));
+  }
+
+  std::mt19937_64 rng_;
+  std::vector<T> edge_values_;
+};
+
+uint64_t FuzzEnvOr(const char* name, uint64_t default_value) {
+  const char* value = std::getenv(name);
+  return value == nullptr ? default_value : std::stoull(value);
+}
+
+template <typename DType>
+void FuzzTotalOrderStatistics() {
+  using T = typename DType::c_type;
+  // Set these variables for long local runs.
+  const uint64_t seed = FuzzEnvOr("PARQUET_FLOAT_STATS_FUZZ_SEED", 20261217);
+  const uint64_t iterations = FuzzEnvOr("PARQUET_FLOAT_STATS_FUZZ_ITERATIONS", 1500);
+  for (uint64_t iteration = 0; iteration < iterations; ++iteration) {
+    // Each iteration has its own generator, so it can be reproduced alone.
+    std::seed_seq seed_seq{seed, iteration, uint64_t{sizeof(T)}};
+    std::mt19937_64 seed_rng(seed_seq);
+    FloatFuzzGenerator<T> generator(seed_rng());
+    const auto fuzz_case = generator.Next();
+    const std::string diff = CheckFloatFuzzCase<DType>(fuzz_case);
+    if (diff.empty()) continue;
+    const auto minimal = ShrinkFloatFuzzCase<DType>(fuzz_case);
+    FAIL() << FloatTypeName<DType>()
+           << " fast path differs from the reference, seed=" << seed
+           << " iteration=" << iteration << "\n"
+           << DescribeFuzzCase(fuzz_case) << diff << "minimal failing case:\n"
+           << DescribeFuzzCase(minimal) << CheckFloatFuzzCase<DType>(minimal);
+  }
+}
+
+TEST(TestFloatStatistics, TotalOrderFuzz) {
+  FuzzTotalOrderStatistics<FloatType>();
+  FuzzTotalOrderStatistics<DoubleType>();
+}
+
+template <typename DType>
+void CheckTotalOrderMergeAcrossPages() {
+  using T = typename DType::c_type;
+  using UInt = FloatBitsType<T>;
+  auto descr = MakeTotalOrderDescriptor<DType>(Repetition::REQUIRED);
+  auto page = [&](std::vector<T> values) {
+    auto stats = MakeStatistics<DType>(descr.get());
+    stats->Update(values.data(), static_cast<int64_t>(values.size()), 0);
+    return stats;
+  };
+  auto merge = [&](const std::vector<std::shared_ptr<TypedStatistics<DType>>>& pages) {
+    auto chunk = MakeStatistics<DType>(descr.get());
+    for (const auto& stats : pages) chunk->Merge(*stats);
+    return chunk;
+  };
+  const T nan = std::numeric_limits<T>::quiet_NaN();
+  const UInt negative_zero_bits = SafeCopy<UInt>(T{-0.0});
+  const UInt positive_zero_bits = SafeCopy<UInt>(T{0.0});
+
+  // Pages {+0.0, +0.0} and {-0.0}, in both orders.
+  for (bool negative_first : {false, true}) {
+    SCOPED_TRACE(negative_first ? "{-0.0} first" : "{+0.0, +0.0} first");
+    auto positive = page({T{0.0}, T{0.0}});
+    auto negative = page({T{-0.0}});
+    auto chunk =
+        negative_first ? merge({negative, positive}) : merge({positive, negative});
+    ASSERT_TRUE(chunk->HasMinMax());
+    EXPECT_EQ(negative_zero_bits, SafeCopy<UInt>(chunk->min()));
+    EXPECT_EQ(positive_zero_bits, SafeCopy<UInt>(chunk->max()));
+    EXPECT_EQ(0, chunk->nan_count());
+  }
+
+  // Pages {NaN}, {-0.0} and {+0.0}: the numeric bounds replace the NaN bounds.
+  auto chunk = merge({page({nan}), page({T{-0.0}}), page({T{0.0}})});
+  ASSERT_TRUE(chunk->HasMinMax());
+  EXPECT_EQ(negative_zero_bits, SafeCopy<UInt>(chunk->min()));
+  EXPECT_EQ(positive_zero_bits, SafeCopy<UInt>(chunk->max()));
+  EXPECT_EQ(1, chunk->nan_count());
+}
+
+TEST(TestFloatStatistics, TotalOrderMergeAcrossPages) {
+  CheckTotalOrderMergeAcrossPages<FloatType>();
+  CheckTotalOrderMergeAcrossPages<DoubleType>();
+}
+
+TEST(TestStatistics, MergeAcrossColumnOrdersThrows) {
+  auto make_descr = [](ColumnOrder order) {
+    auto node = PrimitiveNode::Make("d", Repetition::REQUIRED, Type::DOUBLE);
+    std::static_pointer_cast<PrimitiveNode>(node)->SetColumnOrder(order);
+    return std::make_shared<ColumnDescriptor>(node, 0, 0);
+  };
+  auto type_defined_descr = make_descr(ColumnOrder::type_defined_);
+  auto ieee_descr = make_descr(ColumnOrder::ieee_754_total_order_);
+  auto undefined_descr = make_descr(ColumnOrder::undefined_);
+  auto stats = [](const ColumnDescriptor* descr, std::vector<double> values) {
+    auto result = MakeStatistics<DoubleType>(descr);
+    result->Update(values.data(), static_cast<int64_t>(values.size()), 0);
+    return result;
+  };
+  auto type_defined = stats(type_defined_descr.get(), {1, 2});
+  for (const auto& other :
+       {stats(ieee_descr.get(), {3}), stats(undefined_descr.get(), {0})}) {
+    SCOPED_TRACE(ColumnOrderToString(other->descr()->column_order().get_order()));
+    EXPECT_THROW_THAT(
+        [&]() { type_defined->Merge(*other); }, ParquetException,
+        ::testing::Property(&ParquetException::what,
+                            ::testing::HasSubstr(
+                                "Cannot merge statistics with different column orders")));
+  }
+}
+
 // ARROW-7376
 TEST(TestStatisticsSortOrderFloatNaN, NaNAndNullsInfiniteLoop) {
   constexpr int kNumValues = 8;
   NodePtr node = PrimitiveNode::Make("nan_float", Repetition::OPTIONAL, Type::FLOAT);
+  std::static_pointer_cast<PrimitiveNode>(node)->SetColumnOrder(
+      ColumnOrder::type_defined_);
   ColumnDescriptor descr(node, 1, 1);
 
   constexpr float nan = std::numeric_limits<float>::quiet_NaN();

@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -374,6 +375,30 @@ struct PARQUET_EXPORT CdcOptions {
   int norm_level = 0;
 };
 
+/// Inputs in terms of byte counts for a column chunk, before compression
+/// to determine switching away from dictionary encoding.
+/// The counts exclude page headers, definition levels, and repetition levels.
+struct PARQUET_EXPORT DictionaryFallbackInputs {
+  /// Bytes needed to write the current dictionary entries.
+  int64_t current_dictionary_payload_bytes;
+  /// Total encoded index bytes in closed data pages.
+  int64_t current_closed_page_index_bytes;
+  /// Upper bound on encoded index bytes for the open page. Zero if no page is open.
+  int64_t current_open_page_index_bytes_upper_bound;
+  /// PLAIN bytes for the same non-null values, including BYTE_ARRAY length prefixes.
+  int64_t current_plain_value_bytes;
+
+  /// Sum of the dictionary payload and index byte counts, capped at INT64_MAX.
+  int64_t dictionary_encoded_bytes_upper_bound() const noexcept;
+};
+
+/// Receives a column, its complete chunk statistics, and the per-bound size limit.
+using ChunkStatisticsObserver =
+    std::function<void(const ColumnDescriptor&, const EncodedStatistics&, size_t)>;
+
+/// Callback type to determine switching away from dictionary encoding.
+using DictionaryFallbackCriteria = bool (*)(const DictionaryFallbackInputs&) noexcept;
+
 class PARQUET_EXPORT WriterProperties {
  public:
   class PARQUET_EXPORT Builder {
@@ -397,6 +422,8 @@ class PARQUET_EXPORT WriterProperties {
     explicit Builder(const WriterProperties& properties)
         : pool_(properties.memory_pool()),
           dictionary_pagesize_limit_(properties.dictionary_pagesize_limit()),
+          chunk_statistics_observer_(properties.chunk_statistics_observer()),
+          dictionary_fallback_criteria_(properties.dictionary_fallback_criteria()),
           write_batch_size_(properties.write_batch_size()),
           max_row_group_length_(properties.max_row_group_length()),
           pagesize_(properties.data_pagesize()),
@@ -491,6 +518,31 @@ class PARQUET_EXPORT WriterProperties {
     /// Specify the dictionary page size limit per row group. Default 1MB.
     Builder* dictionary_pagesize_limit(int64_t dictionary_psize_limit) {
       dictionary_pagesize_limit_ = dictionary_psize_limit;
+      return this;
+    }
+
+    /// Set a callback that can request a switch away from dictionary encoding.
+    ///
+    /// The writer calls it after an internal batch adds levels or closes a data page.
+    /// Return true to stop using dictionary encoding for subsequent values.
+    /// The writer applies the request when it can end a page.
+    /// The dictionary page size limit can trigger fallback on its own.
+    ///
+    /// The writer skips the callback when content-defined chunking is enabled.
+    /// Writing an input Arrow dictionary directly disables the callback for the
+    /// rest of that column chunk. The callback must support concurrent calls.
+    /// Copy the inputs if you need to keep them after the callback returns.
+    /// Pass nullptr (the default) to disable the callback.
+    Builder* dictionary_fallback_criteria(DictionaryFallbackCriteria criteria) {
+      dictionary_fallback_criteria_ = criteria;
+      return this;
+    }
+
+    /// Observe nonempty chunk statistics before size limits are applied. Arguments
+    /// are borrowed for this call only. Shared properties can invoke the observer
+    /// concurrently. Exceptions fail column close.
+    Builder* chunk_statistics_observer(ChunkStatisticsObserver observer) {
+      chunk_statistics_observer_ = std::move(observer);
       return this;
     }
 
@@ -914,7 +966,8 @@ class PARQUET_EXPORT WriterProperties {
       }
 
       return std::shared_ptr<WriterProperties>(new WriterProperties(
-          pool_, dictionary_pagesize_limit_, write_batch_size_, max_row_group_length_,
+          pool_, dictionary_pagesize_limit_, chunk_statistics_observer_,
+          dictionary_fallback_criteria_, write_batch_size_, max_row_group_length_,
           pagesize_, max_rows_per_page_, version_, created_by_, page_checksum_enabled_,
           size_statistics_level_, std::move(file_encryption_properties_),
           default_column_properties_, column_properties, data_page_version_,
@@ -927,6 +980,8 @@ class PARQUET_EXPORT WriterProperties {
 
     MemoryPool* pool_;
     int64_t dictionary_pagesize_limit_;
+    ChunkStatisticsObserver chunk_statistics_observer_;
+    DictionaryFallbackCriteria dictionary_fallback_criteria_ = nullptr;
     int64_t write_batch_size_;
     int64_t max_row_group_length_;
     int64_t pagesize_;
@@ -960,6 +1015,14 @@ class PARQUET_EXPORT WriterProperties {
   inline MemoryPool* memory_pool() const { return pool_; }
 
   inline int64_t dictionary_pagesize_limit() const { return dictionary_pagesize_limit_; }
+
+  const ChunkStatisticsObserver& chunk_statistics_observer() const {
+    return chunk_statistics_observer_;
+  }
+
+  DictionaryFallbackCriteria dictionary_fallback_criteria() const {
+    return dictionary_fallback_criteria_;
+  }
 
   inline int64_t write_batch_size() const { return write_batch_size_; }
 
@@ -1093,7 +1156,9 @@ class PARQUET_EXPORT WriterProperties {
 
  private:
   explicit WriterProperties(
-      MemoryPool* pool, int64_t dictionary_pagesize_limit, int64_t write_batch_size,
+      MemoryPool* pool, int64_t dictionary_pagesize_limit,
+      ChunkStatisticsObserver chunk_statistics_observer,
+      DictionaryFallbackCriteria dictionary_fallback_criteria, int64_t write_batch_size,
       int64_t max_row_group_length, int64_t pagesize, int64_t max_rows_per_page,
       ParquetVersion::type version, const std::string& created_by,
       bool page_write_checksum_enabled, SizeStatisticsLevel size_statistics_level,
@@ -1105,6 +1170,8 @@ class PARQUET_EXPORT WriterProperties {
       CdcOptions content_defined_chunking_options)
       : pool_(pool),
         dictionary_pagesize_limit_(dictionary_pagesize_limit),
+        chunk_statistics_observer_(std::move(chunk_statistics_observer)),
+        dictionary_fallback_criteria_(dictionary_fallback_criteria),
         write_batch_size_(write_batch_size),
         max_row_group_length_(max_row_group_length),
         pagesize_(pagesize),
@@ -1124,6 +1191,8 @@ class PARQUET_EXPORT WriterProperties {
 
   MemoryPool* pool_;
   int64_t dictionary_pagesize_limit_;
+  ChunkStatisticsObserver chunk_statistics_observer_;
+  DictionaryFallbackCriteria dictionary_fallback_criteria_;
   int64_t write_batch_size_;
   int64_t max_row_group_length_;
   int64_t pagesize_;
@@ -1375,7 +1444,8 @@ class PARQUET_EXPORT ArrowWriterProperties {
           engine_version_(V2),
           use_threads_(kArrowDefaultUseThreads),
           executor_(NULLPTR),
-          write_time_adjusted_to_utc_(false) {}
+          write_time_adjusted_to_utc_(false),
+          floating_point_column_order_(ColumnOrder::IEEE_754_TOTAL_ORDER) {}
 
     /// \brief Disable writing legacy int96 timestamps (default disabled).
     Builder* disable_deprecated_int96_timestamps() {
@@ -1479,12 +1549,27 @@ class PARQUET_EXPORT ArrowWriterProperties {
       return this;
     }
 
+    /// \brief Set the column order for all floating-point columns.
+    ///
+    /// The supported values are IEEE_754_TOTAL_ORDER and TYPE_DEFINED_ORDER.
+    /// The default is IEEE_754_TOTAL_ORDER.
+    Builder* floating_point_column_order(ColumnOrder::type order) {
+      if (order != ColumnOrder::IEEE_754_TOTAL_ORDER &&
+          order != ColumnOrder::TYPE_DEFINED_ORDER) {
+        throw ParquetException("Unsupported floating-point column order: ",
+                               static_cast<int>(order));
+      }
+      floating_point_column_order_ = order;
+      return this;
+    }
+
     /// Create the final properties.
     std::shared_ptr<ArrowWriterProperties> build() {
       return std::shared_ptr<ArrowWriterProperties>(new ArrowWriterProperties(
           write_timestamps_as_int96_, coerce_timestamps_enabled_, coerce_timestamps_unit_,
           truncated_timestamps_allowed_, store_schema_, compliant_nested_types_,
-          engine_version_, use_threads_, executor_, write_time_adjusted_to_utc_));
+          engine_version_, use_threads_, executor_, write_time_adjusted_to_utc_,
+          floating_point_column_order_));
     }
 
    private:
@@ -1502,6 +1587,7 @@ class PARQUET_EXPORT ArrowWriterProperties {
     ::arrow::internal::Executor* executor_;
 
     bool write_time_adjusted_to_utc_;
+    ColumnOrder::type floating_point_column_order_;
   };
 
   bool support_deprecated_int96_timestamps() const { return write_timestamps_as_int96_; }
@@ -1540,15 +1626,19 @@ class PARQUET_EXPORT ArrowWriterProperties {
   /// Note this setting doesn't affect TIMESTAMP data.
   bool write_time_adjusted_to_utc() const { return write_time_adjusted_to_utc_; }
 
+  /// \brief The column order used for floating-point columns in the converted
+  /// Parquet schema.
+  ColumnOrder::type floating_point_column_order() const {
+    return floating_point_column_order_;
+  }
+
  private:
-  explicit ArrowWriterProperties(bool write_nanos_as_int96,
-                                 bool coerce_timestamps_enabled,
-                                 ::arrow::TimeUnit::type coerce_timestamps_unit,
-                                 bool truncated_timestamps_allowed, bool store_schema,
-                                 bool compliant_nested_types,
-                                 EngineVersion engine_version, bool use_threads,
-                                 ::arrow::internal::Executor* executor,
-                                 bool write_time_adjusted_to_utc)
+  explicit ArrowWriterProperties(
+      bool write_nanos_as_int96, bool coerce_timestamps_enabled,
+      ::arrow::TimeUnit::type coerce_timestamps_unit, bool truncated_timestamps_allowed,
+      bool store_schema, bool compliant_nested_types, EngineVersion engine_version,
+      bool use_threads, ::arrow::internal::Executor* executor,
+      bool write_time_adjusted_to_utc, ColumnOrder::type floating_point_column_order)
       : write_timestamps_as_int96_(write_nanos_as_int96),
         coerce_timestamps_enabled_(coerce_timestamps_enabled),
         coerce_timestamps_unit_(coerce_timestamps_unit),
@@ -1558,7 +1648,8 @@ class PARQUET_EXPORT ArrowWriterProperties {
         engine_version_(engine_version),
         use_threads_(use_threads),
         executor_(executor),
-        write_time_adjusted_to_utc_(write_time_adjusted_to_utc) {}
+        write_time_adjusted_to_utc_(write_time_adjusted_to_utc),
+        floating_point_column_order_(floating_point_column_order) {}
 
   const bool write_timestamps_as_int96_;
   const bool coerce_timestamps_enabled_;
@@ -1570,6 +1661,7 @@ class PARQUET_EXPORT ArrowWriterProperties {
   const bool use_threads_;
   ::arrow::internal::Executor* executor_;
   const bool write_time_adjusted_to_utc_;
+  const ColumnOrder::type floating_point_column_order_;
 };
 
 /// \brief State object used for writing Arrow data directly to a Parquet
