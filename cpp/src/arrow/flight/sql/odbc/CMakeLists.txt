@@ -193,8 +193,6 @@ if(ARROW_FLIGHT_SQL_ODBC_INSTALLER)
           "ArrowFlightSQLODBC-${CPACK_PACKAGE_VERSION_MAJOR}.${ODBC_PACKAGE_VERSION_MINOR}.${ODBC_PACKAGE_VERSION_PATCH}"
       )
       set(CPACK_PRODUCTBUILD_IDENTIFIER "org.apache.arrow")
-      # Installation location is fixed, so skip the Destination Select step
-      set(CPACK_PRODUCTBUILD_DOMAINS OFF)
 
       set(CPACK_SET_DESTDIR ON)
       set(CPACK_INSTALL_PREFIX "/Library/ODBC")
@@ -257,7 +255,7 @@ if(ARROW_FLIGHT_SQL_ODBC_INSTALLER)
     # Upgrade GUID is required to be unchanged for ODBC installer to upgrade
     set(CPACK_WIX_UPGRADE_GUID "DBF27A18-F8BF-423F-9E3A-957414D52C4B")
   elseif(APPLE)
-    # macOS and Linux
+    # Productbuild on macOS
     set(CPACK_GENERATOR "productbuild")
   endif()
 
