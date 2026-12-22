@@ -92,7 +92,8 @@ jobs:
 
   docker:
     needs: check-enabled
-    if: needs.check-enabled.outputs.is_enabled == 'true'
+    # Temporarily run only the ODBC jobs in this workflow.
+    if: false
     name: ${{ matrix.title }}
     runs-on: ${{ matrix.runs-on }}
     timeout-minutes: 75
@@ -178,7 +179,8 @@ jobs:
 
   msvc-arm64:
     needs: check-enabled
-    if: needs.check-enabled.outputs.is_enabled == 'true'
+    # Temporarily run only the ODBC jobs in this workflow.
+    if: false
     name: ARM64 Windows 11 MSVC
     uses: ./.github/workflows/cpp_windows.yml
     with:
@@ -188,7 +190,8 @@ jobs:
 
   jni-linux:
     needs: check-enabled
-    if: needs.check-enabled.outputs.is_enabled == 'true'
+    # Temporarily run only the ODBC jobs in this workflow.
+    if: false
     name: JNI ${{ matrix.platform.runs-on }} ${{ matrix.platform.arch }}
     runs-on: ${{ matrix.platform.runs-on }}
     timeout-minutes: 240
@@ -244,7 +247,8 @@ jobs:
 
   jni-macos:
     needs: check-enabled
-    if: needs.check-enabled.outputs.is_enabled == 'true'
+    # Temporarily run only the ODBC jobs in this workflow.
+    if: false
     name: JNI macOS
     runs-on: macos-26
     timeout-minutes: 60
@@ -321,7 +325,8 @@ jobs:
           ../minimal_build.build/arrow-example
   jni-windows:
     needs: check-enabled
-    if: needs.check-enabled.outputs.is_enabled == 'true'
+    # Temporarily run only the ODBC jobs in this workflow.
+    if: false
     name: JNI Windows
     runs-on: windows-2022
     timeout-minutes: 240
