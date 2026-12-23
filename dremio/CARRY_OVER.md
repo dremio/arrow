@@ -48,10 +48,78 @@ The OpenSSL commit changes every release: use the latest patch of the minor
 version, check it for CVEs, and amend the commit (version in the install step, the
 version check and the comments).
 
+## Jira tickets that must be cherry-picked
+
+Every JIRA whose fix version is `FSQL <release version>` must be in the release,
+unless its change is already on the branch or already merged into `upstream/main`
+(and so in the upstream tag being rebased onto).
+
+The Jira fix version is the source of truth, not this file, so a ticket that is
+forgotten here is still caught by the release-time check below.
+
+If a ticket is mentioned in this file but its fix version is not set to the
+release, do not guess: ask the person working on it (or the release owner) to
+check whether it belongs in the release. The fix version is normally the single
+source of truth, so a mismatch means either the fix version or this file is wrong,
+and the owner decides which.
+
+- Release report for FSQL 27.0.0 (version id 21641):
+  https://dremio.atlassian.net/projects/DX/versions/21641/tab/release-report-all-issues
+- JQL: `project = DX AND fixVersion = "FSQL <release version>"`
+
+### Release-time check
+
+For each ticket, take the `GH-<n>` number from its title and check where the
+change is:
+
+```bash
+tag=apache-arrow-<new-version>
+for n in <GH numbers from the Jira titles>; do
+  echo "GH-$n  tag: $(git log $tag --format=%h --grep="GH-$n" | head -1)" \
+       " branch: $(git log dremio-odbc-carry-over --format=%h --grep="GH-$n" | head -1)" \
+       " upstream/main: $(git log upstream/main --format=%h --grep="GH-$n" | head -1)"
+done
+```
+
+- In the tag or on the branch: nothing to do.
+- Only in `upstream/main`: it arrives with the next tag; cherry-pick it only if it is
+  urgent.
+- In none of them: cherry-pick it and add a row to the commit table above.
+- No code change (docs, triage, follow-ups): nothing to cherry-pick.
+- No GH number in the title: find the PR or commit from the Jira, then check it.
+
+### FSQL 27.0.0 (checked 2026-12-23)
+
+Already in the 27.0.0 tag and on this branch, no action: DX-126999 (GH-51614),
+DX-127583 and DX-127596 (GH-53818), DX-127725 (GH-54638), DX-128069 (GH-55275),
+DX-128347 (GH-55432), DX-128573 (GH-55603), DX-128760 (GH-55710), DX-128764 (GH-55748).
+
+Not in the tag, on this branch or in `upstream/main`:
+
+| Jira | GH | Upstream | Action |
+|---|---|---|---|
+| DX-128916 zlib 1.4 (CVEs) | GH-55906 | [apache/arrow#55907](https://github.com/apache/arrow/pull/55907), open | Decide; local branch `gh-55906-zlib-1.4` has the commits |
+| DX-105794 macOS `SQL_C_CHAR` encoding | GH-56065 | [apache/arrow#56269](https://github.com/apache/arrow/pull/56269), open (`useMacOSEncoding` option) | Decide |
+| DX-127155 upload macOS PKG in CI | GH-51694 | [apache/arrow#55321](https://github.com/apache/arrow/pull/55321), open | Same PR as the PKG ownership row above |
+| DX-128475 installer improvements | GH-56438 | not found on apache/arrow | Find the PR |
+
+No GH number in the title, so the PR or commit still has to be identified:
+- In Review: DX-59700 (project Id), DX-101496 (tokens with `++`), DX-106874 (Excel
+  duplicate queries), DX-128833 (Linux `wstring_convert` on invalid UTF-8).
+- To Do or Needs Triage: DX-128476 (macOS install path), DX-129037 (Windows driver
+  path), DX-127576, DX-127577, DX-127595, DX-128343, DX-128615.
+
+No cherry-pick needed (meta, docs or follow-up): DX-128058, DX-128212, DX-128922,
+DX-129367. DX-128477 ("built from Dremio") is covered by the commit above.
+
+Update this list when a ticket is cherry-picked, lands upstream or is identified.
+
 ## Cutting a release
 
 ```bash
 git fetch upstream tag apache-arrow-<new-version>
+
+# 0. Run the Jira fix-version check above and cherry-pick what is missing.
 
 # 1. Finish with the previous release PR (merge or close it) and tag the previous
 #    release first, so nothing is lost when the branch is rebased.
