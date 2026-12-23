@@ -170,6 +170,8 @@ void FlightSqlConnection::Connect(const ConnPropertyMap& properties,
     Location location = BuildLocation(properties, missing_attr, flight_ssl_configs);
     client_options_ =
         BuildFlightClientOptions(properties, missing_attr, flight_ssl_configs);
+    client_options_.generic_options.emplace_back("grpc.primary_user_agent",
+                                                 BuildUserAgent(driver_version_));
 
     std::unique_ptr<FlightClient> flight_client;
     ThrowIfNotOK(FlightClient::Connect(location, client_options_).Value(&flight_client));
@@ -285,6 +287,10 @@ const FlightCallOptions& FlightSqlConnection::PopulateCallOptions(
   }
 
   return call_options_;
+}
+
+std::string FlightSqlConnection::BuildUserAgent(const std::string& driver_version) {
+  return "ODBC Flight SQL Driver " + driver_version;
 }
 
 FlightClientOptions FlightSqlConnection::BuildFlightClientOptions(
@@ -425,7 +431,8 @@ FlightSqlConnection::FlightSqlConnection(OdbcVersion odbc_version,
                                          const std::string& driver_version)
     : info_(client_options_, call_options_, sql_client_, driver_version),
       diagnostics_("Apache Arrow", "Flight SQL", odbc_version),
-      closed_(true) {
+      closed_(true),
+      driver_version_(driver_version) {
   attribute_[CONNECTION_DEAD] = static_cast<uint32_t>(SQL_TRUE);
   attribute_[LOGIN_TIMEOUT] = static_cast<uint32_t>(0);
   attribute_[CONNECTION_TIMEOUT] = static_cast<uint32_t>(0);
