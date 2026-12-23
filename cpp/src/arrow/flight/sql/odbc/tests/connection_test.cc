@@ -697,4 +697,23 @@ TEST(DsnConfiguration, LoadDsnReadsWrittenKeys) {
   ASSERT_TRUE(UnregisterDsn(wdsn));
 }
 
+TEST(ConnectionUserAgentTest, TestSQLDriverConnectSendsDriverUserAgent) {
+  SQLHENV env;
+  SQLHDBC conn;
+  ASSERT_NO_FATAL_FAILURE(
+      ODBCTestBase::Connect(ODBCMockTestBase::GetConnectionString(), env, conn));
+
+  // Connecting alone may not issue an RPC. Asking for server info does.
+  SQLCHAR value[kOdbcBufferSize];
+  SQLSMALLINT value_length = 0;
+  ASSERT_EQ(SQL_SUCCESS,
+            SQLGetInfo(conn, SQL_DBMS_NAME, value, kOdbcBufferSize, &value_length));
+
+  const std::string& user_agent = mock_server_middleware_factory->user_agent();
+  EXPECT_NE(std::string::npos, user_agent.find("ODBC Flight SQL Driver 0.9.0.0"))
+      << user_agent;
+
+  ODBCTestBase::Disconnect(env, conn);
+}
+
 }  // namespace arrow::flight::sql::odbc

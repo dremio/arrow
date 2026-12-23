@@ -172,9 +172,15 @@ class MockServerMiddlewareFactory : public ServerMiddlewareFactory {
   Status StartCall(const CallInfo& info, const ServerCallContext& context,
                    std::shared_ptr<ServerMiddleware>* middleware) override;
 
+  /// \brief The user agent sent with the most recent call.
+  const std::string& user_agent() const { return user_agent_; }
+
  private:
   bool is_valid_;
+  std::string user_agent_;
 };
+
+inline std::shared_ptr<MockServerMiddlewareFactory> mock_server_middleware_factory;
 
 /// \brief Base test fixture for running tests against a mock server.
 class ODBCMockTestBase : public ODBCTestBase {
