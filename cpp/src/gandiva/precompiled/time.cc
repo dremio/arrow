@@ -1037,7 +1037,7 @@ NUMERIC_TYPES(TO_TIME)
 #define CAST_INT_YEAR_INTERVAL(TYPE, OUT_TYPE)                 \
   FORCE_INLINE                                                 \
   gdv_##OUT_TYPE TYPE##_year_interval(gdv_month_interval in) { \
-    return static_cast<gdv_##OUT_TYPE>(in / 12.0);             \
+    return static_cast<gdv_##OUT_TYPE>(in);                    \
   }
 
 CAST_INT_YEAR_INTERVAL(castBIGINT, int64)
