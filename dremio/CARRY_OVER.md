@@ -108,7 +108,7 @@ Not in the tag, on this branch or in `upstream/main`:
 |---|---|---|---|
 | DX-105794 macOS `SQL_C_CHAR` encoding | GH-56065 | [apache/arrow#56269](https://github.com/apache/arrow/pull/56269), open (`useMacOSEncoding` option) | Decide |
 | DX-127155 upload macOS PKG in CI | GH-51694 | [apache/arrow#55321](https://github.com/apache/arrow/pull/55321), open | Same PR as the PKG ownership row above |
-| DX-128475 installer improvements | GH-56438 | not found on apache/arrow | Find the PR |
+| DX-128475 installer improvements | GH-56348 (the Jira title says GH-56438) | [apache/arrow#56349](https://github.com/apache/arrow/pull/56349), open | Cherry-pick once decided; use Dremio's package id (see notes below) |
 
 No GH number in the title, so the PR or commit still has to be identified:
 - In Review: DX-59700 (project Id), DX-101496 (tokens with `++`), DX-128833 (Linux
@@ -118,6 +118,18 @@ No GH number in the title, so the PR or commit still has to be identified:
 
 No cherry-pick needed (meta, docs or follow-up): DX-128058, DX-128212, DX-128922,
 DX-129367. DX-128477 ("built from Dremio") is covered by the commit above.
+
+### Notes for specific cherry-picks
+
+- **apache/arrow#56349 (GH-56348, DX-128475): use Dremio's package id.** The PR
+  changes the installer title and the macOS package ids to `org.apache.arrow.*`
+  (`CPACK_PRODUCTBUILD_IDENTIFIER` becomes `org.apache.arrow.flight.sql.odbc`, and
+  the pkg ids become `org.apache.arrow.flight.sql.odbc.ArrowFlightSQLODBC` and
+  `...Docs`). When cherry-picking, keep Dremio's id from the carry-over commit
+  "Set package id to `com.dremio.arrow.flight.sql.odbc`" (it sets
+  `CPACK_PRODUCTBUILD_IDENTIFIER` in `cpp/src/arrow/flight/sql/odbc/CMakeLists.txt`)
+  instead of the `org.apache.arrow` value, and use the `com.dremio` prefix for the
+  other package ids the PR adds. Expect a conflict in that file.
 
 Update this list when a ticket is cherry-picked, lands upstream or is identified.
 
