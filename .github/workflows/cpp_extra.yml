@@ -723,8 +723,11 @@ jobs:
           export BUILD_WARNING_LEVEL=PRODUCTION
           LIBIODBC_DIR="$(brew --cellar libiodbc)/$(brew list --versions libiodbc | awk '{print $2}')"
           ODBC_INCLUDE_DIR=$LIBIODBC_DIR/include
+          # Link Homebrew's libiodbc rather than the SDK stub, which resolves
+          # to the system iODBC at /usr/lib/libiodbc.2.dylib.
+          ODBC_LIBRARY="$(brew --prefix libiodbc)/lib/libiodbc.dylib"
           # GH-54638: Force use of OpenSSL 3.6 to build with gRPC v1.76.0
-          export ARROW_CMAKE_ARGS="-DODBC_INCLUDE_DIR=$ODBC_INCLUDE_DIR -DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3.6)"
+          export ARROW_CMAKE_ARGS="-DODBC_INCLUDE_DIR=$ODBC_INCLUDE_DIR -DODBC_LIBRARY=$ODBC_LIBRARY -DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3.6)"
           export CXXFLAGS="$CXXFLAGS -I$ODBC_INCLUDE_DIR"
           ci/scripts/cpp_build.sh $(pwd) $(pwd)/build
       # Save right after the build so the cache is kept even if a later step
