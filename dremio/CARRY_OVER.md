@@ -38,9 +38,14 @@ on every branch.
 | Add ODBC CPack RPM workflow (important) | Dremio-only | Linux ODBC RPM via CPack: workflow, AlmaLinux 9 Dockerfile, `compose.yaml`, CMake, postinst/postrm | n/a |
 | Indicate ODBC is built from Dremio | Dremio-only | CPack vendor, contact and package description, and the macOS welcome text | n/a |
 | Use OpenSSL 3.6.5 for macOS build | Per-release | Installs `openssl@3.6`, fails if it is older than 3.6.5, and passes `OPENSSL_ROOT_DIR` for both ARM64 and Intel. Re-check the version every release (checklist item 1) and amend this commit | n/a |
+| GH-55790: Implement SQLCancel (#55950) | In `upstream/main`, no release tag yet | SQLCancel was an unimplemented placeholder, so Excel and Power BI could not cancel a long fetch and resubmitted the query. Implements cancellation while fetching rows (Jira DX-106874, Excel duplicate queries). Cherry-picked with `-x` | [apache/arrow#55950](https://github.com/apache/arrow/pull/55950), merged 2026-12-23. Drops out when rebased onto the tag that contains it (expected FSQL 28) |
+| GH-55906: Bump zlib to 1.4 (#55907) | In `upstream/main`, no release tag yet | Resolves CVE-2026-85091 and CVE-2026-4738 (Jira DX-128916). Cherry-picked with `-x` | [apache/arrow#55907](https://github.com/apache/arrow/pull/55907), merged 2026-12-23. Drops out when rebased onto the tag that contains it (expected FSQL 28) |
 
 "Pending upstream" commits should be dropped from this stack once the upstream
 PR is in the release tag being rebased onto. Dremio-only commits stay for every release.
+Commits marked "In `upstream/main`, no release tag yet" are upstream cherry-picks made so
+the release does not wait for the next upstream tag. They need no tracking: they
+become empty and drop out on the next rebase (confirm with `git cherry`).
 
 ## Per-release commit
 
@@ -94,18 +99,20 @@ Already in the 27.0.0 tag and on this branch, no action: DX-126999 (GH-51614),
 DX-127583 and DX-127596 (GH-53818), DX-127725 (GH-54638), DX-128069 (GH-55275),
 DX-128347 (GH-55432), DX-128573 (GH-55603), DX-128760 (GH-55710), DX-128764 (GH-55748).
 
+Cherry-picked from `upstream/main` (not in the 27.0.0 tag): DX-128916 (GH-55906, zlib 1.4,
+#55907) and DX-106874 (GH-55790, SQLCancel, #55950).
+
 Not in the tag, on this branch or in `upstream/main`:
 
 | Jira | GH | Upstream | Action |
 |---|---|---|---|
-| DX-128916 zlib 1.4 (CVEs) | GH-55906 | [apache/arrow#55907](https://github.com/apache/arrow/pull/55907), open | Decide; local branch `gh-55906-zlib-1.4` has the commits |
 | DX-105794 macOS `SQL_C_CHAR` encoding | GH-56065 | [apache/arrow#56269](https://github.com/apache/arrow/pull/56269), open (`useMacOSEncoding` option) | Decide |
 | DX-127155 upload macOS PKG in CI | GH-51694 | [apache/arrow#55321](https://github.com/apache/arrow/pull/55321), open | Same PR as the PKG ownership row above |
 | DX-128475 installer improvements | GH-56438 | not found on apache/arrow | Find the PR |
 
 No GH number in the title, so the PR or commit still has to be identified:
-- In Review: DX-59700 (project Id), DX-101496 (tokens with `++`), DX-106874 (Excel
-  duplicate queries), DX-128833 (Linux `wstring_convert` on invalid UTF-8).
+- In Review: DX-59700 (project Id), DX-101496 (tokens with `++`), DX-128833 (Linux
+  `wstring_convert` on invalid UTF-8).
 - To Do or Needs Triage: DX-128476 (macOS install path), DX-129037 (Windows driver
   path), DX-127576, DX-127577, DX-127595, DX-128343, DX-128615.
 
