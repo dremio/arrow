@@ -51,8 +51,8 @@ class MockServerEnvironment : public ::testing::Environment {
     ASSERT_OK_AND_ASSIGN(auto location, Location::ForGrpcTcp("0.0.0.0", 0));
     arrow::flight::FlightServerOptions options(location);
     options.auth_handler = std::make_unique<NoOpAuthHandler>();
-    options.middleware.push_back(
-        {"bearer-auth-server", std::make_shared<MockServerMiddlewareFactory>()});
+    mock_server_middleware_factory = std::make_shared<MockServerMiddlewareFactory>();
+    options.middleware.push_back({"bearer-auth-server", mock_server_middleware_factory});
     ASSERT_OK_AND_ASSIGN(mock_server,
                          arrow::flight::sql::example::SQLiteFlightSqlServer::Create());
     ASSERT_OK(mock_server->Init(options));
@@ -329,6 +329,12 @@ void MockServerMiddleware::SendingHeaders(AddCallHeaders* outgoing_headers) {
 Status MockServerMiddlewareFactory::StartCall(
     const CallInfo& info, const ServerCallContext& context,
     std::shared_ptr<ServerMiddleware>* middleware) {
+  const auto& headers = context.incoming_headers();
+  auto user_agent = headers.find("user-agent");
+  if (user_agent != headers.end()) {
+    user_agent_ = std::string(user_agent->second);
+  }
+
   std::string bearer_token = FindTokenInCallHeaders(context.incoming_headers());
   if (bearer_token == std::string(kTestToken)) {
     *middleware =

@@ -100,6 +100,11 @@ TEST(MetadataSettingsTest, UseWideCharTest) {
   connection.Close();
 }
 
+TEST(BuildUserAgentTest, ContainsDriverVersion) {
+  ASSERT_EQ("ODBC Flight SQL Driver 1.2.3.4",
+            FlightSqlConnection::BuildUserAgent("1.2.3.4"));
+}
+
 TEST(BuildLocationTests, ForTcp) {
   std::vector<std::string_view> missing_attr;
   Connection::ConnPropertyMap properties = {

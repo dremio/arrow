@@ -48,6 +48,7 @@ class FlightSqlConnection : public Connection {
   GetInfoCache info_;
   Diagnostics diagnostics_;
   bool closed_;
+  std::string driver_version_;
 
   void PopulateMetadataSettings(const Connection::ConnPropertyMap& conn_property_map);
 
@@ -106,6 +107,10 @@ class FlightSqlConnection : public Connection {
   static FlightClientOptions BuildFlightClientOptions(
       const ConnPropertyMap& properties, std::vector<std::string_view>& missing_attr,
       const std::shared_ptr<FlightSqlSslConfig>& ssl_config);
+
+  /// \brief Builds the gRPC user agent string identifying this driver.
+  /// \note Visible for testing
+  static std::string BuildUserAgent(const std::string& driver_version);
 
   /// \brief Builds a FlightCallOptions used on gRPC calls.
   /// \note Visible for testing
