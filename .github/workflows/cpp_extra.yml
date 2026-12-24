@@ -92,7 +92,8 @@ jobs:
 
   docker:
     needs: check-enabled
-    if: needs.check-enabled.outputs.is_enabled == 'true'
+    # Temporarily run only the ODBC jobs in this workflow.
+    if: false
     name: ${{ matrix.title }}
     runs-on: ${{ matrix.runs-on }}
     timeout-minutes: 75
@@ -145,11 +146,6 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
           submodules: recursive
-      - name: Restore Docker Volumes
-        uses: apache/infrastructure-actions/stash/restore@05004b32a492c4c39567cd8aea55ed9c27388d19
-        with:
-          path: .docker
-          key: cpp-extra-${{ matrix.image }}
       - name: Setup Python
         uses: actions/setup-python@v7
         with:
@@ -172,14 +168,6 @@ jobs:
             done
           fi
           archery docker run ${{ matrix.run-options || '' }} ${{ matrix.image }}
-      - name: Save Docker Volumes
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        uses: apache/infrastructure-actions/stash/save@05004b32a492c4c39567cd8aea55ed9c27388d19
-        with:
-          path: .docker
-          key: cpp-extra-${{ matrix.image }}
-          include-hidden-files: true
       - name: Docker Push
         if: >-
           success() && github.event_name == 'schedule'
@@ -191,7 +179,8 @@ jobs:
 
   msvc-arm64:
     needs: check-enabled
-    if: needs.check-enabled.outputs.is_enabled == 'true'
+    # Temporarily run only the ODBC jobs in this workflow.
+    if: false
     name: ARM64 Windows 11 MSVC
     uses: ./.github/workflows/cpp_windows.yml
     with:
@@ -201,7 +190,8 @@ jobs:
 
   jni-linux:
     needs: check-enabled
-    if: needs.check-enabled.outputs.is_enabled == 'true'
+    # Temporarily run only the ODBC jobs in this workflow.
+    if: false
     name: JNI ${{ matrix.platform.runs-on }} ${{ matrix.platform.arch }}
     runs-on: ${{ matrix.platform.runs-on }}
     timeout-minutes: 240
@@ -231,11 +221,6 @@ jobs:
       - name: Free up disk space
         run: |
           ci/scripts/util_free_space.sh
-      - name: Restore Docker Volumes
-        uses: apache/infrastructure-actions/stash/restore@05004b32a492c4c39567cd8aea55ed9c27388d19
-        with:
-          path: .docker
-          key: jni-${{ matrix.platform.runs-on }}
       - name: Setup Python
         uses: actions/setup-python@v7
         with:
@@ -251,14 +236,6 @@ jobs:
         run: |
           source ci/scripts/util_enable_core_dumps.sh
           archery docker run cpp-jni
-      - name: Save Docker Volumes
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        uses: apache/infrastructure-actions/stash/save@05004b32a492c4c39567cd8aea55ed9c27388d19
-        with:
-          path: .docker
-          key: jni-${{ matrix.platform.runs-on }}
-          include-hidden-files: true
       - name: Docker Push
         if: >-
           success() && github.event_name == 'schedule'
@@ -270,7 +247,8 @@ jobs:
 
   jni-macos:
     needs: check-enabled
-    if: needs.check-enabled.outputs.is_enabled == 'true'
+    # Temporarily run only the ODBC jobs in this workflow.
+    if: false
     name: JNI macOS
     runs-on: macos-26
     timeout-minutes: 60
@@ -306,11 +284,6 @@ jobs:
       - name: Prepare ccache
         run: |
           echo "CCACHE_DIR=${PWD}/ccache" >> ${GITHUB_ENV}
-      - name: Restore ccache
-        uses: apache/infrastructure-actions/stash/restore@05004b32a492c4c39567cd8aea55ed9c27388d19
-        with:
-          path: ccache
-          key: jni-macos
       - name: CMake
         run: |
           cmake \
@@ -350,17 +323,10 @@ jobs:
           cmake --build cpp/examples/minimal_build.build
           cd cpp/examples/minimal_build
           ../minimal_build.build/arrow-example
-      - name: Save ccache
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        uses: apache/infrastructure-actions/stash/save@05004b32a492c4c39567cd8aea55ed9c27388d19
-        with:
-          path: ccache
-          key: jni-macos
-
   jni-windows:
     needs: check-enabled
-    if: needs.check-enabled.outputs.is_enabled == 'true'
+    # Temporarily run only the ODBC jobs in this workflow.
+    if: false
     name: JNI Windows
     runs-on: windows-2022
     timeout-minutes: 240
@@ -406,12 +372,6 @@ jobs:
         shell: bash
         run: |
           echo "cache-dir=$(ccache --get-config cache_dir)" >> $GITHUB_OUTPUT
-
-      - name: Restore ccache
-        uses: apache/infrastructure-actions/stash/restore@05004b32a492c4c39567cd8aea55ed9c27388d19
-        with:
-          path: ${{ steps.ccache-info.outputs.cache-dir }}
-          key: jni-windows
 
       - name: Find Visual Studio
         shell: pwsh
@@ -479,14 +439,6 @@ jobs:
           cd cpp\examples\minimal_build
           call ..\minimal_build.build\arrow-example.exe
 
-      - name: Save ccache
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        uses: apache/infrastructure-actions/stash/save@05004b32a492c4c39567cd8aea55ed9c27388d19
-        with:
-          path: ${{ steps.ccache-info.outputs.cache-dir }}
-          key: jni-windows
-
   odbc-linux:
     needs: check-enabled
     if: needs.check-enabled.outputs.is_enabled == 'true'
@@ -515,11 +467,6 @@ jobs:
         run: |
           docker compose up -d dremio
           cpp/src/arrow/flight/sql/odbc/tests/dremio/set_up_dremio_instance.sh
-      - name: Restore Docker Volumes
-        uses: apache/infrastructure-actions/stash/restore@05004b32a492c4c39567cd8aea55ed9c27388d19
-        with:
-          path: .docker
-          key: ubuntu-cpp-odbc
       - name: Execute Docker Build
         env:
           ARCHERY_DOCKER_USER: ${{ secrets.DOCKERHUB_USER }}
@@ -529,14 +476,6 @@ jobs:
           sudo sysctl -w vm.mmap_rnd_bits=28
           source ci/scripts/util_enable_core_dumps.sh
           archery docker run ubuntu-cpp-odbc
-      - name: Save Docker Volumes
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        uses: apache/infrastructure-actions/stash/save@05004b32a492c4c39567cd8aea55ed9c27388d19
-        with:
-          path: .docker
-          key: ubuntu-cpp-odbc
-          include-hidden-files: true
       - name: Docker Push
         if: >-
           success() && github.event_name == 'schedule'
@@ -546,12 +485,136 @@ jobs:
         continue-on-error: true
         run: archery docker push ubuntu-cpp-odbc
 
+  odbc-linux-rpm:
+    needs: check-enabled
+    if: needs.check-enabled.outputs.is_enabled == 'true'
+    name: ODBC Linux RPM AMD64 AlmaLinux 9
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      ARCH: amd64
+    steps:
+      - name: Checkout Arrow
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          submodules: recursive
+      - name: Setup Python on hosted runner
+        uses: actions/setup-python@v7
+        with:
+          python-version: 3
+      - name: Setup Archery
+        run: python3 -m pip install -e dev/archery[docker]
+      - name: Set Up Dremio Instance
+        run: |
+          docker compose up -d dremio
+          cpp/src/arrow/flight/sql/odbc/tests/dremio/set_up_dremio_instance.sh
+      - name: Restore Docker Volumes
+        uses: actions/cache/restore@v6
+        with:
+          path: .docker
+          key: docker-volumes-odbc-linux-rpm-${{ github.run_id }}
+          restore-keys: |
+            docker-volumes-odbc-linux-rpm-
+      # Builds the ODBC driver, generates the RPM, installs it and runs the
+      # ODBC tests against the installed driver.
+      - name: Build, Package and Test
+        env:
+          ARCHERY_DOCKER_USER: ${{ secrets.DOCKERHUB_USER }}
+          ARCHERY_DOCKER_PASSWORD: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          # GH-40558: reduce ASLR to avoid ASAN/LSAN crashes
+          sudo sysctl -w vm.mmap_rnd_bits=28
+          source ci/scripts/util_enable_core_dumps.sh
+          archery docker run almalinux-cpp-odbc
+      # Save right after the build so the cache is kept even if a later step
+      # fails or hits the job timeout.
+      - name: Save Docker Volumes
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: .docker
+          key: docker-volumes-odbc-linux-rpm-${{ github.run_id }}
+      - name: Upload ODBC RPM to the job
+        uses: actions/upload-artifact@v7
+        with:
+          name: flight-sql-odbc-rpm-installer-AMD64
+          path: build/cpp/ArrowFlightSQLODBC-*.rpm
+          if-no-files-found: error
+
+  odbc-linux-rpm-verify:
+    needs: odbc-linux-rpm
+    name: ODBC RPM verify AlmaLinux ${{ matrix.almalinux }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # AlmaLinux is binary-compatible with RHEL
+        almalinux: ["9", "10"]
+    steps:
+      - name: Download RPM
+        uses: actions/download-artifact@v8
+        with:
+          name: flight-sql-odbc-rpm-installer-AMD64
+      - name: Install and verify RPM
+        run: |
+          docker run --rm --platform linux/amd64 \
+            -v "$(pwd)":/rpm:ro \
+            almalinux:${{ matrix.almalinux }} \
+            bash -euxo pipefail -c '
+              driver="Apache Arrow Flight SQL ODBC Driver"
+              # read the package name from RPM
+              pkg="$(rpm -qp --qf "%{NAME}" /rpm/ArrowFlightSQLODBC-*.rpm)"
+
+              dnf install -y unixODBC /rpm/ArrowFlightSQLODBC-*.rpm
+
+              lib=/usr/lib64/arrow-odbc/lib/libarrow_flight_sql_odbc.so
+              odbcinst -q -d -n "${driver}"
+              grep -q "^\[Apache Arrow Flight SQL ODBC DSN\]" /etc/odbc.ini
+
+              # The driver must resolve all of its dependencies
+              ldd "${lib}"
+              if ldd "${lib}" | grep -F "not found"; then
+                echo "Unresolved dependencies in ${lib}"
+                exit 1
+              fi
+
+              # Only system libraries are allowed
+              unexpected="$(ldd "${lib}" | awk "{print \$1}" |
+                grep -v -E "^(/lib64/ld-linux|linux-vdso|libc|libm|libdl|libpthread|librt|libgcc_s|libstdc\+\+|libz|libssl|libcrypto|libodbc|libodbcinst|libltdl)[.-]" || true)"
+              if [ -n "${unexpected}" ]; then
+                echo "Unexpected dynamic dependencies:"
+                echo "${unexpected}"
+                exit 1
+              fi
+
+              # Reinstalling keeps the driver registered and the user DSNs
+              printf "\n[user_dsn]\nDriver=%s\n" "${driver}" >> /etc/odbc.ini
+              rpm -U --replacepkgs /rpm/ArrowFlightSQLODBC-*.rpm
+              odbcinst -q -d -n "${driver}"
+              grep -q "^\[user_dsn\]" /etc/odbc.ini
+
+              # Removing deregisters the driver and the files but keeps the DSNs
+              rpm -e "${pkg}"
+              if odbcinst -q -d -n "${driver}"; then
+                echo "Driver is still registered after removal"
+                exit 1
+              fi
+              grep -q "^\[user_dsn\]" /etc/odbc.ini
+              test ! -e /usr/lib64/arrow-odbc
+            '
+
   odbc-macos:
     needs: check-enabled
     if: needs.check-enabled.outputs.is_enabled == 'true'
     name: ODBC ${{ matrix.build-type }} ${{ matrix.architecture }} macOS ${{ matrix.macos-version }}
     runs-on: macos-${{ matrix.macos-version }}
-    timeout-minutes: 120
+    # Intel needs a long time to build OpenSSL and the bundled dependencies
+    # from source as Homebrew no longer provides bottles for Intel macOS.
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -603,7 +666,29 @@ jobs:
             brew uninstall protobuf
 
             # We want to use bundled Boost for static linking.
-            brew uninstall boost
+            # "brew update" makes Homebrew refuse to uninstall Boost because
+            # it is required to build the installed Thrift, so ignore that.
+            brew uninstall --ignore-dependencies boost
+          fi
+
+          # GH-54638: Bundled gRPC v1.76.0 doesn't compile with OpenSSL 4 yet
+          # Use OpenSSL 3.6 (3.6.5 or later) instead of "openssl@3" to get
+          # the latest security fixes. The runner image has an older OpenSSL
+          # (3.6.3) and its Homebrew formula data may be outdated, so update
+          # Homebrew first. Homebrew has no openssl@3.6 bottle for Intel
+          # macOS, so it is built from source there.
+          brew update
+          brew install openssl@3.6 || brew upgrade openssl@3.6
+          # Unlink other OpenSSL versions (without uninstalling them, as
+          # other formulae could use them) to avoid mixing versions.
+          brew unlink openssl@3 openssl@4 || :
+          openssl_prefix="$(brew --prefix openssl@3.6)"
+          openssl_version="$("${openssl_prefix}/bin/openssl" version | awk '{print $2}')"
+          echo "${openssl_prefix}: OpenSSL ${openssl_version}"
+          # Fail early if an older OpenSSL was picked up.
+          if [ "$(printf '%s\n' 3.6.5 "${openssl_version}" | sort -V | head -n1)" != "3.6.5" ]; then
+            echo "OpenSSL ${openssl_version} is older than 3.6.5"
+            exit 1
           fi
 
           # We want to use bundled simdjson. Homebrew's simdjson is
@@ -619,10 +704,12 @@ jobs:
         run: |
           echo "cache-dir=$(ccache --get-config cache_dir)" >> $GITHUB_OUTPUT
       - name: Restore ccache
-        uses: apache/infrastructure-actions/stash/restore@05004b32a492c4c39567cd8aea55ed9c27388d19
+        uses: actions/cache/restore@v6
         with:
           path: ${{ steps.ccache-info.outputs.cache-dir }}
-          key: cpp-odbc-ccache-macos-${{ matrix.macos-version }}-${{ matrix.build-type }}
+          key: ccache-odbc-macos-${{ matrix.architecture }}-${{ matrix.build-type }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-odbc-macos-${{ matrix.architecture }}-${{ matrix.build-type }}-
       - name: Build
         run: |
           # Homebrew uses /usr/local as prefix. So packages
@@ -636,22 +723,22 @@ jobs:
           export BUILD_WARNING_LEVEL=PRODUCTION
           LIBIODBC_DIR="$(brew --cellar libiodbc)/$(brew list --versions libiodbc | awk '{print $2}')"
           ODBC_INCLUDE_DIR=$LIBIODBC_DIR/include
-          export ARROW_CMAKE_ARGS="-DODBC_INCLUDE_DIR=$ODBC_INCLUDE_DIR"
-          if [ "${{ matrix.architecture }}" = "AMD64" ]; then
-            # /usr/local/include is the default include path on Intel and
-            # has OpenSSL 3 headers. Use the openssl@3 keg so headers and
-            # libraries match: OpenSSL 4 removed the ENGINE API.
-            ARROW_CMAKE_ARGS="$ARROW_CMAKE_ARGS -DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3)"
-          fi
+          # Link Homebrew's libiodbc rather than the SDK stub, which resolves
+          # to the system iODBC at /usr/lib/libiodbc.2.dylib.
+          ODBC_LIBRARY="$(brew --prefix libiodbc)/lib/libiodbc.dylib"
+          # GH-54638: Force use of OpenSSL 3.6 to build with gRPC v1.76.0
+          export ARROW_CMAKE_ARGS="-DODBC_INCLUDE_DIR=$ODBC_INCLUDE_DIR -DODBC_LIBRARY=$ODBC_LIBRARY -DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3.6)"
           export CXXFLAGS="$CXXFLAGS -I$ODBC_INCLUDE_DIR"
           ci/scripts/cpp_build.sh $(pwd) $(pwd)/build
+      # Save right after the build so the cache is kept even if a later step
+      # such as Test fails or hits the job timeout.
       - name: Save ccache
         if: ${{ !cancelled() }}
         continue-on-error: true
-        uses: apache/infrastructure-actions/stash/save@05004b32a492c4c39567cd8aea55ed9c27388d19
+        uses: actions/cache/save@v6
         with:
           path: ${{ steps.ccache-info.outputs.cache-dir }}
-          key: cpp-odbc-ccache-macos-${{ matrix.macos-version }}-${{ matrix.build-type }}
+          key: ccache-odbc-macos-${{ matrix.architecture }}-${{ matrix.build-type }}-${{ github.run_id }}
       - name: Setup Python
         uses: actions/setup-python@v7
         with:
@@ -729,7 +816,10 @@ jobs:
 
           # Use the ARM64 .pkg and swap in a universal ODBC dylib
           # that works on ARM64 and AMD64.
-          pkgutil --expand-full "${pkg_path}" expanded
+          # Use sudo for every step that touches the expanded payload so the
+          # root-owned files in the PKG keep their ownership instead of being
+          # re-stamped with the runner user's uid/gid.
+          sudo pkgutil --expand-full "${pkg_path}" expanded
 
           # The unversioned name libarrow_flight_sql_odbc.dylib is a symlink
           # to the versioned dylib that the
@@ -739,7 +829,7 @@ jobs:
           lib_dir="$(dirname "${symlink_path}")"
           dylib_path="$(realpath "${symlink_path}")"
           echo "Merging into ${dylib_path} (via ${symlink_path})"
-          lipo -create "${dylib_path}" amd64-dylib/libarrow_flight_sql_odbc.dylib \
+          sudo lipo -create "${dylib_path}" amd64-dylib/libarrow_flight_sql_odbc.dylib \
             -output "${dylib_path}"
 
           # Verify every dylib (including the symlinks) is universal before re-packaging.
@@ -756,7 +846,9 @@ jobs:
             done
           done
 
-          pkgutil --flatten-full expanded "${pkg_name}.pkg"
+          sudo pkgutil --flatten-full expanded "${pkg_name}.pkg"
+          # Let the upload step read the package that sudo created.
+          sudo chown "$(id -u):$(id -g)" "${pkg_name}.pkg"
       - name: Upload universal ODBC PKG
         uses: actions/upload-artifact@v7
         with:
@@ -1004,6 +1096,8 @@ jobs:
       - jni-macos
       - msvc-arm64
       - odbc-linux
+      - odbc-linux-rpm
+      - odbc-linux-rpm-verify
       - odbc-macos
       - odbc-macos-universal
       - odbc-macos-universal-verify

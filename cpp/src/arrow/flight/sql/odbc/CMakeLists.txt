@@ -23,6 +23,27 @@ if(WIN32)
   endif()
 elseif(APPLE)
   set(ODBCINST iodbc iodbcinst)
+  # A bare `iodbc` can resolve to a different iODBC than ODBC_LIBRARY, such as the
+  # SDK stub for the system iODBC in /usr/lib. Take both libraries from the
+  # directory of ODBC_LIBRARY when they are there, so that only one driver manager
+  # is linked.
+  # For a framework, ODBC_LIBRARY is the bundle path, such as
+  # /Library/Frameworks/iODBC.framework. Its "directory" is /Library/Frameworks,
+  # which holds many frameworks and no libiodbc.dylib.
+  if(ODBC_LIBRARY AND NOT ODBC_LIBRARY MATCHES "\\.framework$")
+    get_filename_component(ARROW_ODBC_LIBRARY_DIR "${ODBC_LIBRARY}" DIRECTORY)
+    find_library(ARROW_IODBC_LIBRARY
+                 NAMES iodbc
+                 PATHS "${ARROW_ODBC_LIBRARY_DIR}"
+                 NO_DEFAULT_PATH)
+    find_library(ARROW_IODBCINST_LIBRARY
+                 NAMES iodbcinst
+                 PATHS "${ARROW_ODBC_LIBRARY_DIR}"
+                 NO_DEFAULT_PATH)
+    if(ARROW_IODBC_LIBRARY AND ARROW_IODBCINST_LIBRARY)
+      set(ODBCINST ${ARROW_IODBC_LIBRARY} ${ARROW_IODBCINST_LIBRARY})
+    endif()
+  endif()
 else()
   set(ODBCINST odbcinst)
 endif()
@@ -40,7 +61,7 @@ set(ODBC_PACKAGE_VERSION_MAJOR "${arrow_VERSION_MAJOR}")
 set(ODBC_PACKAGE_VERSION_MINOR "${arrow_VERSION_MINOR}")
 set(ODBC_PACKAGE_VERSION_PATCH "${arrow_VERSION_PATCH}")
 set(ODBC_PACKAGE_NAME "Apache Arrow Flight SQL ODBC")
-set(ODBC_PACKAGE_VENDOR "Apache Software Foundation")
+set(ODBC_PACKAGE_VENDOR "Dremio Corporation")
 
 set(ARROW_FLIGHT_SQL_ODBC_SRCS entry_points.cc odbc_api.cc)
 
@@ -158,9 +179,11 @@ if(ARROW_FLIGHT_SQL_ODBC_INSTALLER)
   set(CPACK_PACKAGE_NAME ${ODBC_PACKAGE_NAME})
   # Make sure the MSI name contains only hyphens, not spaces
   string(REPLACE " " "-" CPACK_PACKAGE_NAME "${CPACK_PACKAGE_NAME}")
+  # Indicate that installers are built from Dremio
   set(CPACK_PACKAGE_VENDOR ${ODBC_PACKAGE_VENDOR})
-  set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Apache Arrow Flight SQL ODBC Driver")
-  set(CPACK_PACKAGE_CONTACT "dev@arrow.apache.org")
+  set(CPACK_PACKAGE_DESCRIPTION_SUMMARY
+      "Apache Arrow Flight SQL ODBC Driver (built from Dremio)")
+  set(CPACK_PACKAGE_CONTACT "https://community.dremio.com/")
 
   if(WIN32)
     install(PROGRAMS ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS}
@@ -175,6 +198,8 @@ if(ARROW_FLIGHT_SQL_ODBC_INSTALLER)
                     ".*system32/.*\\.dll"
             RUNTIME DESTINATION bin COMPONENT ArrowFlightSQLODBC)
 
+    set(CPACK_WIX_PROPERTY_ARPHELPLINK "https://community.dremio.com/")
+
     set(CPACK_WIX_EXTRA_SOURCES
         "${CMAKE_CURRENT_SOURCE_DIR}/install/windows/arrow-flight-sql-odbc.wxs")
     set(CPACK_WIX_PATCH_FILE
@@ -184,11 +209,13 @@ if(ARROW_FLIGHT_SQL_ODBC_INSTALLER)
         "${CMAKE_CURRENT_SOURCE_DIR}/install/windows/arrow-wix-banner.bmp")
     set(ODBC_DOC_INSTALL_DIR "doc")
   else()
+    set(ODBC_UNIX_FILE_NAME
+        "ArrowFlightSQLODBC-${CPACK_PACKAGE_VERSION_MAJOR}.${ODBC_PACKAGE_VERSION_MINOR}.${ODBC_PACKAGE_VERSION_PATCH}"
+    )
     if(APPLE)
-      set(CPACK_PACKAGE_FILE_NAME
-          "ArrowFlightSQLODBC-${CPACK_PACKAGE_VERSION_MAJOR}.${ODBC_PACKAGE_VERSION_MINOR}.${ODBC_PACKAGE_VERSION_PATCH}"
-      )
+      set(CPACK_PACKAGE_FILE_NAME "${ODBC_UNIX_FILE_NAME}")
       set(CPACK_PACKAGE_INSTALL_DIRECTORY "${CPACK_PACKAGE_NAME}")
+      set(CPACK_PRODUCTBUILD_IDENTIFIER "com.dremio.arrow.flight.sql.odbc")
 
       set(CPACK_SET_DESTDIR ON)
       set(CPACK_INSTALL_PREFIX "/Library/ODBC")
@@ -201,35 +228,82 @@ if(ARROW_FLIGHT_SQL_ODBC_INSTALLER)
 
       set(ODBC_INSTALL_DIR "arrow-odbc/lib")
       set(ODBC_DOC_INSTALL_DIR "arrow-odbc/doc")
-    endif()
-    # GH-49595: TODO implement DEB installer under `linux-packages`
+    else()
+      # Linux
+      # Only RPM is supported. If DEB support is needed, add new variable `ODBC_PACKAGE_FORMAT`
+      # to differentiate installer format on Linux.
+      set(CPACK_PACKAGE_INSTALL_DIRECTORY "${CPACK_PACKAGE_NAME}")
+      set(CPACK_GENERATOR RPM)
+      set(CPACK_RPM_FILE_NAME "${ODBC_UNIX_FILE_NAME}.rpm")
 
-    # Install ODBC
+      # Set up install and uninstall scripts
+      set(ODBC_INSTALL_SCRIPT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/install/unix")
+      set_property(DIRECTORY
+                   APPEND
+                   PROPERTY CMAKE_CONFIGURE_DEPENDS
+                            "${ODBC_INSTALL_SCRIPT_DIR}/install_odbc.sh"
+                            "${ODBC_INSTALL_SCRIPT_DIR}/install_odbc_ini.sh")
+      file(READ "${ODBC_INSTALL_SCRIPT_DIR}/install_odbc.sh" INSTALL_ODBC_SCRIPT)
+      file(READ "${ODBC_INSTALL_SCRIPT_DIR}/install_odbc_ini.sh" INSTALL_ODBC_INI_SCRIPT)
+      configure_file("${CMAKE_CURRENT_SOURCE_DIR}/install/linux/postinst.in"
+                     "${CMAKE_CURRENT_BINARY_DIR}/postinst" @ONLY)
+      set(CPACK_RPM_POST_INSTALL_SCRIPT_FILE "${CMAKE_CURRENT_BINARY_DIR}/postinst")
+      set(CPACK_RPM_POST_UNINSTALL_SCRIPT_FILE
+          "${CMAKE_CURRENT_SOURCE_DIR}/install/linux/postrm")
+
+      # Enable automatic shared libraries dependency detection
+      set(CPACK_RPM_PACKAGE_AUTOREQ "yes")
+      # Enable automatic provided libraries detection.
+      set(CPACK_RPM_PACKAGE_AUTOPROV "yes")
+      # unixODBC is required to run install script
+      set(CPACK_RPM_PACKAGE_REQUIRES "unixODBC")
+      set(CPACK_COMPONENTS_ALL_IN_ONE_PACKAGE 1)
+      set(CPACK_RPM_COMPONENT_INSTALL ON)
+
+      set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
+      set(ODBC_INSTALL_DIR "lib64/arrow-odbc/lib")
+      set(ODBC_DOC_INSTALL_DIR "lib64/arrow-odbc/doc")
+
+      # Enable full RELRO
+      target_link_options(arrow_flight_sql_odbc_shared PRIVATE "LINKER:-z,relro,-z,now")
+      # Strip debug symbols from driver to reduce install size
+      set(CPACK_STRIP_FILES ON)
+
+      set(CPACK_RPM_PACKAGE_LICENSE "Apache-2.0")
+      set(CPACK_RPM_PACKAGE_URL "http://dremio.com")
+      set(CPACK_RPM_USER_FILELIST
+          "%license ${CPACK_PACKAGING_INSTALL_PREFIX}/${ODBC_DOC_INSTALL_DIR}/LICENSE.txt"
+          "%license ${CPACK_PACKAGING_INSTALL_PREFIX}/${ODBC_DOC_INSTALL_DIR}/NOTICE.txt")
+    endif()
+
+    # Install ODBC on unix
     install(TARGETS arrow_flight_sql_odbc_shared
             DESTINATION "${ODBC_INSTALL_DIR}"
             COMPONENT ArrowFlightSQLODBC)
 
-    # Install temporary driver registration scripts, they will be removed after driver registration is complete
-    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/install/unix/install_odbc.sh"
-            DESTINATION "${ODBC_INSTALL_DIR}"
-            COMPONENT ArrowFlightSQLODBC
-            PERMISSIONS OWNER_EXECUTE
-                        OWNER_WRITE
-                        OWNER_READ
-                        GROUP_EXECUTE
-                        GROUP_READ
-                        WORLD_EXECUTE
-                        WORLD_READ)
-    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/install/unix/install_odbc_ini.sh"
-            DESTINATION "${ODBC_INSTALL_DIR}"
-            COMPONENT ArrowFlightSQLODBC
-            PERMISSIONS OWNER_EXECUTE
-                        OWNER_WRITE
-                        OWNER_READ
-                        GROUP_EXECUTE
-                        GROUP_READ
-                        WORLD_EXECUTE
-                        WORLD_READ)
+    if(APPLE)
+      # Install temporary driver registration scripts, they will be removed after driver registration is complete
+      install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/install/unix/install_odbc.sh"
+              DESTINATION "${ODBC_INSTALL_DIR}"
+              COMPONENT ArrowFlightSQLODBC
+              PERMISSIONS OWNER_EXECUTE
+                          OWNER_WRITE
+                          OWNER_READ
+                          GROUP_EXECUTE
+                          GROUP_READ
+                          WORLD_EXECUTE
+                          WORLD_READ)
+      install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/install/unix/install_odbc_ini.sh"
+              DESTINATION "${ODBC_INSTALL_DIR}"
+              COMPONENT ArrowFlightSQLODBC
+              PERMISSIONS OWNER_EXECUTE
+                          OWNER_WRITE
+                          OWNER_READ
+                          GROUP_EXECUTE
+                          GROUP_READ
+                          WORLD_EXECUTE
+                          WORLD_READ)
+    endif()
   endif()
 
   # Install documentation files
@@ -251,7 +325,7 @@ if(ARROW_FLIGHT_SQL_ODBC_INSTALLER)
     # Upgrade GUID is required to be unchanged for ODBC installer to upgrade
     set(CPACK_WIX_UPGRADE_GUID "DBF27A18-F8BF-423F-9E3A-957414D52C4B")
   elseif(APPLE)
-    # macOS and Linux
+    # macOS
     set(CPACK_GENERATOR "productbuild")
   endif()
 
