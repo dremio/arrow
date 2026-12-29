@@ -65,7 +65,8 @@ const std::vector<std::string_view> FlightSqlConnection::ALL_KEYS = {
     FlightSqlConnection::DISABLE_CERTIFICATE_VERIFICATION,
     FlightSqlConnection::STRING_COLUMN_LENGTH,
     FlightSqlConnection::USE_WIDE_CHAR,
-    FlightSqlConnection::CHUNK_BUFFER_CAPACITY};
+    FlightSqlConnection::CHUNK_BUFFER_CAPACITY,
+    FlightSqlConnection::CATALOG};
 
 const std::vector<std::string_view> FlightSqlConnection::DSN_DIALOG_KEYS = {
     FlightSqlConnection::DSN,
@@ -128,7 +129,8 @@ const std::set<std::string_view, CaseInsensitiveComparator> BUILT_IN_PROPERTIES 
     FlightSqlConnection::TRUSTED_CERTS,
     FlightSqlConnection::USE_SYSTEM_TRUST_STORE,
     FlightSqlConnection::STRING_COLUMN_LENGTH,
-    FlightSqlConnection::USE_WIDE_CHAR};
+    FlightSqlConnection::USE_WIDE_CHAR,
+    FlightSqlConnection::CATALOG};
 
 Connection::ConnPropertyMap::const_iterator TrackMissingRequiredProperty(
     std::string_view property, const Connection::ConnPropertyMap& properties,
@@ -183,6 +185,11 @@ void FlightSqlConnection::Connect(const ConnPropertyMap& properties,
     sql_client_.reset(new FlightSqlClient(std::move(flight_client)));
     closed_ = false;
 
+    // This must run after Authenticate(): it issues a SetSessionOptions RPC
+    // that needs both the auth token Authenticate() adds to call_options_ and
+    // sql_client_, which isn't created until just above.
+    PopulateSessionOptions(properties);
+
     // Note: This should likely come from Flight instead of being from the
     // connection properties to allow reporting a user for other auth mechanisms
     // and also decouple the database user from user credentials.
@@ -191,7 +198,9 @@ void FlightSqlConnection::Connect(const ConnPropertyMap& properties,
     attribute_[CONNECTION_DEAD] = static_cast<uint32_t>(SQL_FALSE);
   } catch (...) {
     attribute_[CONNECTION_DEAD] = static_cast<uint32_t>(SQL_TRUE);
+    CloseCatalogSession();
     sql_client_.reset();
+    closed_ = true;
 
     throw;
   }
@@ -287,6 +296,47 @@ const FlightCallOptions& FlightSqlConnection::PopulateCallOptions(
   return call_options_;
 }
 
+void FlightSqlConnection::PopulateSessionOptions(const ConnPropertyMap& properties) {
+  auto catalog_iterator = properties.find(std::string(FlightSqlConnection::CATALOG));
+  if (properties.end() == catalog_iterator || catalog_iterator->second.empty()) {
+    return;
+  }
+
+  // Set before the RPC: the server may create a session even if it rejects the option.
+  has_catalog_session_ = true;
+  SetSessionOptionsRequest request({{"catalog", catalog_iterator->second}});
+  auto result_or_error = sql_client_->SetSessionOptions(call_options_, request);
+  if (!result_or_error.ok()) {
+    diagnostics_.AddWarning("Failed to set session option " +
+                                std::string(FlightSqlConnection::CATALOG) + ": " +
+                                result_or_error.status().message(),
+                            "01000", ODBCErrorCodes_GENERAL_WARNING);
+  } else {
+    const SetSessionOptionsResult& result = result_or_error.ValueOrDie();
+    for (const auto& error : result.errors) {
+      diagnostics_.AddWarning("Failed to set session option " + error.first + ": " +
+                                  ToString(error.second.value),
+                              "01000", ODBCErrorCodes_GENERAL_WARNING);
+    }
+    if (result.errors.empty()) {
+      attribute_[CURRENT_CATALOG] = catalog_iterator->second;
+      return;
+    }
+  }
+  throw DriverException("Cannot set session option for " +
+                        std::string(FlightSqlConnection::CATALOG) + " = " +
+                        catalog_iterator->second + ". Check diagnostics for details.");
+}
+
+void FlightSqlConnection::CloseCatalogSession() {
+  if (!has_catalog_session_ || !sql_client_) {
+    return;
+  }
+  has_catalog_session_ = false;
+  attribute_[CURRENT_CATALOG] = "";
+  ARROW_UNUSED(sql_client_->CloseSession(call_options_, CloseSessionRequest()));
+}
+
 FlightClientOptions FlightSqlConnection::BuildFlightClientOptions(
     const ConnPropertyMap& properties, std::vector<std::string_view>& missing_attr,
     const std::shared_ptr<FlightSqlSslConfig>& ssl_config) {
@@ -368,6 +418,7 @@ void FlightSqlConnection::Close() {
     throw DriverException("Connection already closed.");
   }
 
+  CloseCatalogSession();
   sql_client_.reset();
   closed_ = true;
   attribute_[CONNECTION_DEAD] = static_cast<uint32_t>(SQL_TRUE);
@@ -425,7 +476,8 @@ FlightSqlConnection::FlightSqlConnection(OdbcVersion odbc_version,
                                          const std::string& driver_version)
     : info_(client_options_, call_options_, sql_client_, driver_version),
       diagnostics_("Apache Arrow", "Flight SQL", odbc_version),
-      closed_(true) {
+      closed_(true),
+      has_catalog_session_(false) {
   attribute_[CONNECTION_DEAD] = static_cast<uint32_t>(SQL_TRUE);
   attribute_[LOGIN_TIMEOUT] = static_cast<uint32_t>(0);
   attribute_[CONNECTION_TIMEOUT] = static_cast<uint32_t>(0);
