@@ -26,7 +26,13 @@ namespace gandiva {
 namespace {
 
 std::string& RemovePatternEscapeChars(const FunctionNode& node, std::string& pattern) {
-  pattern.erase(std::remove(pattern.begin(), pattern.end(), '\\'), pattern.end());
+  // Drop only the escaping backslash, keeping the character it escapes.
+  size_t out = 0;
+  for (size_t i = 0; i < pattern.size(); ++i) {
+    if (pattern[i] == '\\' && i + 1 < pattern.size()) ++i;
+    pattern[out++] = pattern[i];
+  }
+  pattern.resize(out);
   return pattern;
 }
 

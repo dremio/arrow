@@ -189,6 +189,22 @@ TEST_F(TestLikeHolder, TestOptimise) {
   EXPECT_EQ(fnode.ToString(), "bool is_substr((string) in, (const string) 'ab^cd^de')");
 }
 
+TEST_F(TestLikeHolder, TestOptimiseLiteralBackslash) {
+  // Without an escape character a backslash is an ordinary character.
+  auto fnode = LikeHolder::TryOptimize(BuildLike("a\\b%"));
+  EXPECT_EQ(fnode.ToString(), "bool starts_with((string) in, (const string) 'a\\b')");
+
+  fnode = LikeHolder::TryOptimize(BuildLike("%a\\b"));
+  EXPECT_EQ(fnode.ToString(), "bool ends_with((string) in, (const string) 'a\\b')");
+
+  fnode = LikeHolder::TryOptimize(BuildLike("%a\\b%"));
+  EXPECT_EQ(fnode.ToString(), "bool is_substr((string) in, (const string) 'a\\b')");
+
+  // An escaped escape character stands for one literal backslash.
+  fnode = LikeHolder::TryOptimize(BuildLike("%a\\\\b%", '\\'));
+  EXPECT_EQ(fnode.ToString(), "bool is_substr((string) in, (const string) 'a\\b')");
+}
+
 TEST_F(TestLikeHolder, TestMatchOneEscape) {
   EXPECT_OK_AND_ASSIGN(const auto like_holder, LikeHolder::Make("ab\\_", "\\", regex_op));
 
