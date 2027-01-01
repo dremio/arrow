@@ -790,4 +790,29 @@ TEST_F(TestUtf8, TestSpace) {
   EXPECT_ARROW_ARRAY_EQUALS(exp_space, outputs.at(0));
 }
 
+TEST_F(TestUtf8, TestLikeLiteralBackslash) {
+  auto field_a = field("a", utf8());
+  auto schema = arrow::schema({field_a});
+  auto in_batch = arrow::RecordBatch::Make(
+      schema, 2, {MakeArrowArrayUtf8({"a\\bc", "abc"}, {true, true})});
+  auto exp = MakeArrowArrayBool({true, false}, {true, true});
+
+  // Each pattern is rewritten to starts_with, ends_with or is_substr.
+  for (const auto* pattern : {"a\\b%", "%\\bc", "%a\\b%"}) {
+    auto node =
+        TreeExprBuilder::MakeFunction("like",
+                                      {TreeExprBuilder::MakeField(field_a),
+                                       TreeExprBuilder::MakeStringLiteral(pattern)},
+                                      boolean());
+    auto expr = TreeExprBuilder::MakeExpression(node, field("res", boolean()));
+
+    std::shared_ptr<Projector> projector;
+    ASSERT_OK(Projector::Make(schema, {expr}, TestConfiguration(), &projector));
+
+    arrow::ArrayVector outputs;
+    ASSERT_OK(projector->Evaluate(*in_batch, pool_, &outputs));
+    EXPECT_ARROW_ARRAY_EQUALS(exp, outputs.at(0));
+  }
+}
+
 }  // namespace gandiva
