@@ -2155,7 +2155,7 @@ const char* lpad_utf8_int32_utf8(gdv_int64 context, const char* text, gdv_int32 
   }
   if (return_length < actual_text_len) {
     // case where it truncates the result on return length.
-    *out_len = utf8_byte_pos(context, text, text_len, return_length);
+    *out_len = std::max(0, utf8_byte_pos(context, text, text_len, return_length));
     return text;
   }
 
@@ -2222,7 +2222,7 @@ const char* rpad_utf8_int32_utf8(gdv_int64 context, const char* text, gdv_int32 
   }
   if (return_length < actual_text_len) {
     // case where it truncates the result on return length.
-    *out_len = utf8_byte_pos(context, text, text_len, return_length);
+    *out_len = std::max(0, utf8_byte_pos(context, text, text_len, return_length));
     return text;
   }
 

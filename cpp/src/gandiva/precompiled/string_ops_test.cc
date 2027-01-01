@@ -1692,6 +1692,23 @@ TEST(TestStringOps, TestPadMalformedUtf8KeepsValidGlyph) {
   EXPECT_EQ(std::string(out_str, out_len), text_str + "  ");
 }
 
+TEST(TestStringOps, TestPadTruncateInvalidUtf8) {
+  gandiva::ExecutionContext ctx;
+  uint64_t ctx_ptr = reinterpret_cast<gdv_int64>(&ctx);
+  gdv_int32 out_len = 0;
+
+  // Truncation walks the text glyph by glyph and hits the invalid byte. The
+  // output length must not be negative, as it is used to copy the result.
+  lpad_utf8_int32_utf8(ctx_ptr, "\xff\xfe", 2, 1, " ", 1, &out_len);
+  EXPECT_EQ(out_len, 0);
+  EXPECT_THAT(ctx.get_error(), ::testing::HasSubstr("unexpected byte"));
+  ctx.Reset();
+
+  rpad_utf8_int32_utf8(ctx_ptr, "\xff\xfe", 2, 1, " ", 1, &out_len);
+  EXPECT_EQ(out_len, 0);
+  EXPECT_THAT(ctx.get_error(), ::testing::HasSubstr("unexpected byte"));
+}
+
 TEST(TestStringOps, TestRtrim) {
   gandiva::ExecutionContext ctx;
   uint64_t ctx_ptr = reinterpret_cast<gdv_int64>(&ctx);

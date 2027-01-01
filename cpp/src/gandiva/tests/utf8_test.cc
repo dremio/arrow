@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include "arrow/memory_pool.h"
 #include "arrow/status.h"
@@ -788,6 +789,32 @@ TEST_F(TestUtf8, TestSpace) {
 
   // Validate results
   EXPECT_ARROW_ARRAY_EQUALS(exp_space, outputs.at(0));
+}
+
+TEST_F(TestUtf8, TestPadTruncateInvalidUtf8) {
+  auto field_a = field("a", utf8());
+  auto schema = arrow::schema({field_a});
+
+  // The invalid value follows a valid one, so the output buffer is already
+  // allocated when the invalid value is appended to it.
+  auto in_batch = arrow::RecordBatch::Make(
+      schema, 2, {MakeArrowArrayUtf8({"abc", "\xff\xfe"}, {true, true})});
+
+  for (const auto* name : {"lpad", "rpad"}) {
+    auto node = TreeExprBuilder::MakeFunction(
+        name,
+        {TreeExprBuilder::MakeField(field_a), TreeExprBuilder::MakeLiteral(int32_t(1))},
+        utf8());
+    auto expr = TreeExprBuilder::MakeExpression(node, field("res", utf8()));
+
+    std::shared_ptr<Projector> projector;
+    ASSERT_OK(Projector::Make(schema, {expr}, TestConfiguration(), &projector));
+
+    arrow::ArrayVector outputs;
+    EXPECT_RAISES_WITH_MESSAGE_THAT(ExecutionError,
+                                    ::testing::HasSubstr("unexpected byte"),
+                                    projector->Evaluate(*in_batch, pool_, &outputs));
+  }
 }
 
 }  // namespace gandiva
